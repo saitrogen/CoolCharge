@@ -97,7 +97,8 @@ fi
 
 swift test --disable-sandbox -j 3 --only-use-versions-from-resolved-file
 
-rm -rf "$dist_dir"
+# Replace only this version; older DMGs in dist/ stay.
+rm -f "$dist_dir/CoolCharge-$version.dmg" "$dist_dir/CoolCharge-$version.dmg.sha256" "$dist_dir/appcast.xml"
 zsh "$project_dir/Scripts/package-dmg.sh"
 
 [[ "$(plist_value CFBundleShortVersionString "$built_plist")" == "$version" ]] || die "built app has the wrong version"

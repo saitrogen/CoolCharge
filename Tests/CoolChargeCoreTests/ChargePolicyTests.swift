@@ -129,6 +129,69 @@ struct ChargePolicyTests {
         #expect(decision == PolicyDecision(mode: .automatic, command: .charge(to: 80)))
     }
 
+    @Test func readingSampleDateDefaultsToNil() {
+        #expect(reading(percent: 50, temperature: 30).sampleDate == nil)
+    }
+
+    @Test(arguments: [(7, 13), (12, 13), (13, 13), (52, 52)])
+    func holdLevelsNeverGoBelowBackendMinimum(percent: Int, limit: Int) {
+        let now = Date(timeIntervalSince1970: 1_000)
+
+        #expect(ChargePolicy.minimumLimit == 13)
+        #expect(policy.enterManualHold(reading: reading(percent: percent, temperature: 30)).command == .hold(at: limit))
+        #expect(policy.evaluate(reading: reading(percent: percent, temperature: 40), mode: .automatic, now: now).command == .hold(at: limit))
+        #expect(policy.resumeAutomatic(reading: reading(percent: percent, temperature: 40), now: now).command == .hold(at: limit))
+    }
+
+    @Test(arguments: [33.0, 34.0])
+    func repeatedSampleNeitherCountsNorResetsCoolReadings(temperature: Double) {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let mode = ControlMode.thermalHold(since: start, heldAt: 52, coolReadings: 1)
+        let decision = policy.evaluate(
+            reading: reading(percent: 52, temperature: temperature),
+            mode: mode,
+            now: start.addingTimeInterval(600),
+            isNewSample: false
+        )
+
+        #expect(decision == PolicyDecision(mode: mode, command: .none))
+    }
+
+    @Test func confirmedCoolingResumesOnRepeatedSampleOnceMinimumHoldEnds() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let decision = policy.evaluate(
+            reading: reading(percent: 52, temperature: 32),
+            mode: .thermalHold(since: start, heldAt: 52, coolReadings: 2),
+            now: start.addingTimeInterval(300),
+            isNewSample: false
+        )
+
+        #expect(decision == PolicyDecision(mode: .automatic, command: .charge(to: 80)))
+    }
+
+    @Test(arguments: [
+        (ControlMode.thermalHold(since: .distantPast, heldAt: 52, coolReadings: 0), 60, 30.0, true, 52),
+        (ControlMode.manualHold(heldAt: 7), 7, 30.0, true, 13),
+        (ControlMode.override(target: 100), 50, 42.0, true, 100),
+        (ControlMode.automatic, 50, 42.0, false, 80),
+        (ControlMode.automatic, 50, 35.0, true, 50),
+        (ControlMode.automatic, 7, 40.0, true, 13),
+        (ControlMode.automatic, 50, 30.0, true, 53),
+        (ControlMode.automatic, 78, 30.0, true, 80),
+        (ControlMode.automatic, 5, 30.0, true, 13),
+        (ControlMode.automatic, 80, 42.0, true, 80),
+        (ControlMode.automatic, 90, 42.0, true, 80),
+    ])
+    func unattendedLimitIsSafeWithoutTemperatureMonitoring(
+        mode: ControlMode, percent: Int, temperature: Double, isConnected: Bool, limit: Int
+    ) {
+        #expect(policy.unattendedLimit(
+            reading: reading(percent: percent, temperature: temperature, isConnected: isConnected),
+            mode: mode,
+            target: 80
+        ) == limit)
+    }
+
     private func reading(
         percent: Int,
         temperature: Double,

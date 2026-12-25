@@ -103,13 +103,28 @@ struct ChargePolicyTests {
         #expect(decision == PolicyDecision(mode: .override(target: 80), command: .none))
     }
 
-    @Test func completedTopUpRestoresNormalTarget() {
-        let decision = policy.evaluate(
-            reading: reading(percent: 100, temperature: 42),
-            mode: .override(target: 100)
+    @Test func aFullRushIsKeptUntilTheUserLeaves() {
+        let done = policy.evaluate(
+            reading: reading(percent: 100, temperature: 42), mode: .override(target: 100), now: Date(timeIntervalSince1970: 0)
         )
+        #expect(done == PolicyDecision(
+            mode: .overrideDone(target: 100, since: Date(timeIntervalSince1970: 0)), command: .charge(to: 100)
+        ))
+        let normal = PolicyDecision(mode: .automatic, command: .charge(to: 80))
+        let at = { (hours: Double, connected: Bool) in
+            policy.evaluate(
+                reading: reading(percent: 100, temperature: 30, isConnected: connected), mode: done.mode,
+                now: Date(timeIntervalSince1970: hours * 3_600)
+            )
+        }
+        #expect(at(2.9, true) == PolicyDecision(mode: done.mode, command: .none))
+        #expect(at(3, true) == normal)
+        #expect(at(1, false) == normal)
+    }
 
-        #expect(decision == PolicyDecision(mode: .automatic, command: .charge(to: 80)))
+    @Test func aRushToTheNormalTargetEndsThere() {
+        #expect(policy.evaluate(reading: reading(percent: 80, temperature: 42), mode: .override(target: 80))
+            == PolicyDecision(mode: .automatic, command: .charge(to: 80)))
     }
 
     @Test func resumeAutomaticAboveTargetRestoresTargetEvenWhenHot() {

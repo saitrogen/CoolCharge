@@ -43,7 +43,7 @@ struct RegressionTests {
     @Test func oneFailedStatusKeepsManualHold() async throws {
         let (model, _) = try make(50, 30)
         await model.performRefresh()
-        model.holdNow()
+        model.select(.adapterOnly)
         try await Task.sleep(for: .milliseconds(200))
         #expect(batt.limit == 50)
         batt.failStatus = true; clock.date += 61

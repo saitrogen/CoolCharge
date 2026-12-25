@@ -25,23 +25,94 @@ struct PanelTheme {
     }
 }
 
-struct PanelButtonStyle: ButtonStyle {
+/// Four fixed places, so the right one is found without reading.
+struct ModePicker: View {
+    let selection: PanelMode
     let theme: PanelTheme
-    /// Fills the row.
-    var isPrimary = false
-    /// Without the accent color.
-    var isQuiet = false
+    let onSelect: (PanelMode) -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PanelMode.allCases, id: \.self) { mode in
+                let isSelected = mode == selection
+                Button { if !isSelected { onSelect(mode) } } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: mode.symbol).font(.system(size: 14, weight: .medium)).frame(height: 17)
+                        Text(mode.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(isSelected ? theme.onCool : theme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(isSelected ? theme.cool : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(mode.explanation)
+                .accessibilityHint(mode.explanation)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(theme.well, in: RoundedRectangle(cornerRadius: 10))
+        .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+private extension PanelMode {
+    var title: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .adapterOnly: "Adapter only"
+        case .desk: "Desk"
+        case .rush: "Rush"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .automatic: "snowflake"
+        case .adapterOnly: "powerplug.fill"
+        case .desk: "desktopcomputer"
+        case .rush: "hare.fill"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .automatic: "Charges, and pauses when the battery is warm"
+        case .adapterOnly: "Leaves the battery alone; the adapter runs the Mac"
+        case .desk: "Rests at a lower level for long days on the charger"
+        case .rush: "Charges without cooling breaks when you leave soon"
+        }
+    }
+}
+
+struct ChipStyle: ButtonStyle {
+    let theme: PanelTheme
+    var isSelected = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: isPrimary ? .semibold : .regular))
-            .foregroundStyle(isPrimary && !isQuiet ? theme.onCool : theme.ink)
-            .frame(maxWidth: isPrimary ? .infinity : nil, minHeight: 30)
-            .frame(minWidth: 34)
-            .background(isPrimary && !isQuiet ? theme.cool : theme.well, in: RoundedRectangle(cornerRadius: 7))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(theme.ink)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(theme.well, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(isSelected ? theme.cool : .clear, lineWidth: 2))
             .brightness(configuration.isPressed ? -0.08 : 0)
-            .opacity(isEnabled ? 1 : 0.45)
+            .opacity(isEnabled ? 1 : 0.5)
             .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func chipMenu(_ theme: PanelTheme) -> some View {
+        menuStyle(.button).menuIndicator(.hidden).buttonStyle(ChipStyle(theme: theme)).fixedSize()
     }
 }

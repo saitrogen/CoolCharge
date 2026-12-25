@@ -2,6 +2,8 @@
 
 ## 1.0.0
 
+- **New panel.** One small screen shows what the battery did, what happens next, and when it will be ready. Orange marks are cooling breaks. Point at the line for details.
+- **Settings window.** All options are in one separate window.
 - **Sleep protection.** A sleeping Mac now charges only a small step at a time. CoolCharge checks the temperature before it allows more.
 - **Limit restored on quit.** Quitting during a cooling pause no longer leaves the battery stuck at a low limit.
 - **Start at login.** A switch opens CoolCharge when you sign in, so heat protection is always there.

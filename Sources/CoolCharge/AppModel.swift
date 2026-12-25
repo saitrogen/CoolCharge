@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var reading: BatteryReading?
     @Published private(set) var mode: ControlMode = .automatic
     @Published private(set) var message = "Reading battery…"
+    /// A failure the user should see. Cleared by the next success.
+    @Published private(set) var problem: String?
     @Published private(set) var backendAvailable = false
     @Published private(set) var backendSetupState: BackendSetupState = .checking
     @Published private(set) var appleChargingPolicyStatus: AppleChargingPolicyStatus = .unavailable
@@ -126,21 +128,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var modeTitle: String {
-        switch mode {
-        case .automatic:
-            guard let reading else { return "Automatic" }
-            if !reading.isConnected { return "Automatic · On battery" }
-            if reading.isCharging { return "Automatic · Charging" }
-            if plan?.phase == .resting { return "Automatic · Desk mode" }
-            if reading.percentage >= targetPercentage { return "Automatic · Target held" }
-            return "Automatic · Ready"
-        case .thermalHold: return "Automatic · Cooling hold"
-        case .manualHold: return "Manual · Adapter hold"
-        case .override(let target): return "Override · Charging to \(target)%"
-        }
-    }
-
     var resumeTemperature: Double {
         temperatureLimit - resumeTemperatureDelta
     }
@@ -188,84 +175,8 @@ final class AppModel: ObservableObject {
         )
     }
 
-    var stateSymbol: String {
-        switch mode {
-        case .thermalHold: "snowflake"
-        case .manualHold: "pause.circle.fill"
-        case .override: "bolt.fill"
-        case .automatic:
-            reading?.isCharging == true ? "bolt.fill" : "battery.75percent"
-        }
-    }
-
-    var statusTitle: String {
-        guard let reading else { return "Reading battery…" }
-        switch mode {
-        case .automatic:
-            if !reading.isConnected { return "Running on battery" }
-            if reading.isCharging { return "Charging automatically" }
-            if plan?.phase == .resting, reading.percentage >= automaticTarget { return "Resting at \(reading.percentage)%" }
-            if reading.percentage >= targetPercentage { return "Charge target reached" }
-            return "Automatic control ready"
-        case .thermalHold:
-            return "Cooling hold"
-        case .manualHold:
-            return "Manual adapter-only hold"
-        case .override(let target):
-            return "Charge Now to \(target)%"
-        }
-    }
-
-    var statusDetail: String {
-        guard let reading else { return "Waiting for a sensor reading." }
-        switch mode {
-        case .automatic:
-            if !reading.isConnected {
-                return "Connect the charger to charge toward \(targetPercentage)%."
-            }
-            if reading.isCharging {
-                return "Charging toward \(automaticTarget)% · pauses at \(formattedTemperatureLimit)."
-            }
-            return "Adapter powers the Mac · charge limit \(automaticTarget)%."
-        case .thermalHold(_, let heldAt, _):
-            return "Charging paused at \(heldAt)% · adapter powers the Mac."
-        case .manualHold(let heldAt):
-            return "Held at \(heldAt)% until you unplug, or select Automatic or Charge Now."
-        case .override(let target):
-            return "Temperature rule temporarily ignored until \(target)%."
-        }
-    }
-
-    var thermalResumeDate: Date? {
-        guard case .thermalHold(let since, _, _) = mode else { return nil }
-        return since.addingTimeInterval(minimumHoldDuration)
-    }
-
-    func thermalProgressText(at date: Date) -> String? {
-        guard
-            let resumeDate = thermalResumeDate,
-            let reading,
-            case .thermalHold(_, _, let coolReadings) = mode
-        else { return nil }
-        let remaining = max(0, Int(ceil(resumeDate.timeIntervalSince(date))))
-        if remaining > 0 {
-            return String(format: "Earliest resume %d:%02d", remaining / 60, remaining % 60)
-        }
-        if reading.temperatureCelsius > resumeTemperature {
-            return "Waiting to cool to \(formattedResumeTemperature)"
-        }
-        if coolReadings < requiredCoolReadings {
-            return "Confirming cool reading \(coolReadings) of \(requiredCoolReadings)"
-        }
-        return "Ready to resume"
-    }
-
     private var formattedTemperatureLimit: String {
         String(format: "%.0f°C", temperatureLimit)
-    }
-
-    private var formattedResumeTemperature: String {
-        String(format: "%.0f°C", resumeTemperature)
     }
 
     var isHolding: Bool {
@@ -291,11 +202,6 @@ final class AppModel: ObservableObject {
 
     var setupIsReady: Bool {
         reading != nil && chargeControlReady
-    }
-
-    var monitoringStatus: String {
-        let state = chargeControlReady ? "Live" : "Setup"
-        return "\(state) · \(Int(pollingInterval.rounded()))s"
     }
 
     var backendSetupCommand: String {
@@ -462,6 +368,7 @@ final class AppModel: ObservableObject {
             if isNewSample { recordHistory(newReading) }
         } catch {
             message = error.localizedDescription
+            problem = message
         }
     }
 
@@ -542,6 +449,21 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// The recent past and expected future of the charge, for the panel.
+    var forecast: ChargeForecast? {
+        guard let reading else { return nil }
+        return ChargeForecast.make(
+            samples: historySamples,
+            reading: reading,
+            mode: mode,
+            plan: plan ?? planner.plan(reading: reading, now: now()),
+            fullTarget: targetPercentage,
+            percentPerHour: historySummary.percentPerHour,
+            minimumHoldDuration: minimumHoldDuration,
+            now: now()
+        )
+    }
+
     /// The level automatic mode aims for now: the full target, or the desk-mode resting level.
     var automaticTarget: Int {
         plan?.effectiveTarget ?? targetPercentage
@@ -612,6 +534,7 @@ final class AppModel: ObservableObject {
         } catch {
             lastRequestedLimit = nil
             message = error.localizedDescription
+            problem = message
         }
     }
 
@@ -690,6 +613,7 @@ final class AppModel: ObservableObject {
             }
             mode = decision.mode
             message = successMessage
+            if problem != nil { problem = nil }
             // Sleep can start while a command runs. The last word must be the limit for the new state.
             let latest = requiredLimit(for: mode)
             if didSendCommand, latest != level {
@@ -702,6 +626,7 @@ final class AppModel: ObservableObject {
             return true
         } catch {
             message = error.localizedDescription
+            problem = message
             return false
         }
     }

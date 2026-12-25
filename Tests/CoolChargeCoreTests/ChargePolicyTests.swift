@@ -206,3 +206,15 @@ struct ChargePolicyTests {
         )
     }
 }
+
+struct UnattendedStepTests {
+    @Test func nativeControlNeedsALargerStepToStartCharging() {
+        let reading = BatteryReading(
+            percentage: 50, temperatureCelsius: 25, isConnected: true, isCharging: true, cycleCount: 1
+        )
+        let policy = ChargePolicy()
+        let native = ChargePolicy.unattendedStep(nativeControl: true)
+        #expect(policy.unattendedLimit(reading: reading, mode: .automatic, target: 80) == 53)
+        #expect(policy.unattendedLimit(reading: reading, mode: .automatic, target: 80, step: native) == 56)
+    }
+}

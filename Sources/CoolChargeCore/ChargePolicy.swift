@@ -175,7 +175,13 @@ public struct ChargePolicy: Sendable {
     }
 
     /// The limit to leave in place just before and during sleep, when temperature cannot be watched.
-    public func unattendedLimit(reading: BatteryReading, mode: ControlMode, target: Int) -> Int {
+    /// `step` must be large enough for the backend to start charging. See `unattendedStep`.
+    public func unattendedLimit(
+        reading: BatteryReading,
+        mode: ControlMode,
+        target: Int,
+        step: Int = ChargePolicy.unattendedStep(nativeControl: false)
+    ) -> Int {
         switch mode {
         case .thermalHold(_, let heldAt, _), .manualHold(let heldAt):
             return clamped(heldAt)
@@ -186,9 +192,14 @@ public struct ChargePolicy: Sendable {
             if reading.temperatureCelsius >= temperatureLimit {
                 return clamped(reading.percentage)
             }
-            // +3 is the smallest limit at which `batt` (lower limit = upper - 2) still starts charging.
-            return clamped(min(target, reading.percentage + 3))
+            return clamped(min(target, reading.percentage + max(1, step)))
         }
+    }
+
+    /// The smallest step above the current charge at which charging still starts. `batt` uses a
+    /// lower limit of upper - 2. Apple's native limit on macOS 27 restarts about 5% below the limit.
+    public static func unattendedStep(nativeControl: Bool) -> Int {
+        nativeControl ? 6 : 3
     }
 
     private func automaticDecision(for reading: BatteryReading, now: Date) -> PolicyDecision {

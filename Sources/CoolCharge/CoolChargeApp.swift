@@ -29,7 +29,7 @@ struct CoolChargeApp: App {
 struct CoolChargeView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var updates: UpdateController
-    @State private var loginEnabled = LoginItem.isEnabled
+    @State private var loginEnabled = false  // Read in onAppear; the check is slow.
     @State private var loginMessage: String?
     @AppStorage("hasCompletedWelcome") private var hasCompletedWelcome = false
     @State private var showingSetup = false

@@ -521,7 +521,8 @@ struct CoolChargeView: View {
                                 if model.readyByEnabled {
                                     DatePicker("Ready by", selection: readyByTime, displayedComponents: .hourAndMinute)
                                         .labelsHidden()
-                                        .fixedSize()
+                                        .datePickerStyle(.field)
+                                        .frame(width: 78)
                                 }
                                 Toggle("Ready by", isOn: $model.readyByEnabled)
                                     .labelsHidden()

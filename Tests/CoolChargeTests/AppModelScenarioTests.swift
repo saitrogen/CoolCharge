@@ -123,7 +123,7 @@ struct AppModelScenarioTests {
 }
 
 @MainActor
-private final class Rig {
+final class Rig {
     let model: AppModel
     let battery: FakeBattery
     let batt: FakeBackend
@@ -164,7 +164,7 @@ private final class Rig {
     final class Clock { var date = Date(timeIntervalSince1970: 1_800_000_000) }
 }
 
-private final class FakeBattery: TelemetrySource, @unchecked Sendable {
+final class FakeBattery: TelemetrySource, @unchecked Sendable {
     private let lock = NSLock()
     private var reading: BatteryReading
     init(_ reading: BatteryReading) { self.reading = reading }
@@ -179,7 +179,7 @@ private final class FakeBattery: TelemetrySource, @unchecked Sendable {
 }
 
 /// Rejects 10-12% like the real backend.
-private final class FakeBackend: ChargeBackend, @unchecked Sendable {
+final class FakeBackend: ChargeBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var currentLimit = 100
     private var rejections = 0

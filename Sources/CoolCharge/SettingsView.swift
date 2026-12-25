@@ -118,8 +118,7 @@ struct SettingsView: View {
                     summary: model.historySummary,
                     temperatureLimit: model.temperatureLimit
                 )
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
+                .groupBoxStyle(PlainGroupBoxStyle())
             }
             if let reading = model.reading {
                 Section {
@@ -196,5 +195,15 @@ struct SettingsView: View {
             loginMessage = error.localizedDescription
         }
         loginEnabled = LoginItem.isEnabled
+    }
+}
+
+/// The settings form already draws a box around each section.
+private struct PlainGroupBoxStyle: GroupBoxStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            configuration.label
+            configuration.content
+        }
     }
 }

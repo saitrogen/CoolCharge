@@ -580,7 +580,7 @@ struct CoolChargeView: View {
                         title: "Start at login",
                         subtitle: loginMessage ?? "Heat protection works only while the app is open"
                     ) {
-                        Toggle("Start at login", isOn: Binding(get: { loginEnabled }, set: setLogin))
+                        Toggle("Start at login", isOn: Binding(get: { loginEnabled }, set: { setLogin($0) }))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.small)

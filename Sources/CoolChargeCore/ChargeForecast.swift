@@ -114,12 +114,14 @@ public struct ChargeForecast: Equatable, Sendable {
             if finish < end {
                 future += [reached, Point(date: end, percentage: reached.percentage)]
             } else {
-                let from = future.last ?? reached
-                let share = end.timeIntervalSince(from.date) / finish.timeIntervalSince(from.date)
+                // Cut the line at the edge of the chart, on the way to the first point beyond it.
+                let beyond = future.first { $0.date > end } ?? reached
                 future = future.filter { $0.date <= end }
+                let from = future.last ?? reached
+                let share = end.timeIntervalSince(from.date) / beyond.date.timeIntervalSince(from.date)
                 future.append(Point(
                     date: end,
-                    percentage: from.percentage + (reached.percentage - from.percentage) * min(1, max(0, share))
+                    percentage: from.percentage + (beyond.percentage - from.percentage) * min(1, max(0, share))
                 ))
             }
         } else if state != .onBattery, state != .waiting {

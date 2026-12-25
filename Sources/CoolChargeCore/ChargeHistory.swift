@@ -182,8 +182,15 @@ public struct HistorySummary: Equatable, Sendable {
 extension HistorySample {
     /// How long the charger has been connected without a break, as far as recorded.
     public static func connectedDuration(_ samples: [HistorySample], now: Date) -> TimeInterval {
-        let connected = samples.sorted { $0.date < $1.date }.reversed().prefix { $0.isConnected }
-        return connected.last.map { max(0, now.timeIntervalSince($0.date)) } ?? 0
+        var start: HistorySample?
+        for sample in samples.sorted(by: { $0.date > $1.date }) {
+            guard sample.isConnected else { break }
+            // After a long silence, a different level means the charger may have been away.
+            if let later = start, later.date.timeIntervalSince(sample.date) > ChargeForecast.maximumGap,
+               abs(later.percentage - sample.percentage) > 2 { break }
+            start = sample
+        }
+        return start.map { max(0, now.timeIntervalSince($0.date)) } ?? 0
     }
 }
 

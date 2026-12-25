@@ -109,8 +109,8 @@ struct PanelView: View {
 
     @ViewBuilder
     private func rushOptions(_ reading: BatteryReading) -> some View {
-        if case .overrideDone = model.mode {
-            note("Kept full until you unplug, for up to 3 hours")
+        if case .overrideDone(let target, _) = model.mode {
+            note("Kept at \(target)% until you unplug, for up to 3 hours")
         } else {
             ForEach([80, 100].filter { $0 > reading.percentage }, id: \.self) { target in
                 Button { model.rush(to: target) } label: {

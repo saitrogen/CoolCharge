@@ -27,7 +27,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var mode: ControlMode = .automatic
     @Published private(set) var message = "Reading battery…"
     /// A failure the user should see. Cleared by the next success.
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: String? {
+        didSet { if problem != nil { problemDate = now() } }
+    }
+    private var problemDate = Date.distantPast
     private var isReadingProblem = false
     @Published private(set) var backendAvailable = false
     @Published private(set) var backendSetupState: BackendSetupState = .checking
@@ -58,6 +61,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var plan: ChargePlan?
     @Published private(set) var armedAction: ArmedAction?
     private var armedAt = Date.distantPast
+    /// A rush that ended because the charger was disconnected. A loose plug must not cancel it.
+    private var interruptedRush: (target: Int, date: Date)?
     @Published private(set) var rushTarget: Int {
         didSet { defaults.set(rushTarget, forKey: Keys.rushTarget) }
     }
@@ -380,7 +385,11 @@ final class AppModel: ObservableObject {
             }
             plan = planner.plan(reading: newReading, now: now())
             if isAsleep, !isFresh(newReading) {
-                // A reading from before sleep must never allow more charging.
+                // A reading from before sleep must never allow more charging. The end of a
+                // finished rush depends only on time, and it lowers the limit.
+                if case .overrideDone = mode, chargeControlReady {
+                    await applyAutomaticPolicy(to: newReading, isNewSample: false)
+                }
             } else if chargeControlReady, let decision = armedDecision(for: newReading) {
                 if await execute(decision, successMessage: "Your choice started with the charger") {
                     armedAction = nil
@@ -433,6 +442,7 @@ final class AppModel: ObservableObject {
     }
 
     func select(_ choice: PanelMode) {
+        interruptedRush = nil
         switch choice {
         case .automatic, .desk:
             armedAction = nil
@@ -444,13 +454,15 @@ final class AppModel: ObservableObject {
             guard chargeControlReady else { return }
             apply(policy.enterManualHold(reading: reading), successMessage: "Adapter only at \(reading.percentage)%")
         case .rush:
-            rush(to: (reading?.percentage ?? 0) >= targetPercentage ? 100 : rushTarget)
+            let level = reading?.percentage ?? 0
+            rush(to: level >= targetPercentage || level >= rushTarget ? 100 : rushTarget)
         }
     }
 
     /// Charges without cooling pauses. Ends at the target or when the charger is disconnected.
     func rush(to target: Int) {
         rushTarget = target
+        interruptedRush = nil
         guard let reading else { return }
         guard reading.isConnected else { return arm(.rush(to: target)) }
         guard chargeControlReady else { return }
@@ -464,6 +476,12 @@ final class AppModel: ObservableObject {
 
     /// An old choice must not surprise the user on another day.
     private func armedDecision(for reading: BatteryReading) -> PolicyDecision? {
+        if let rush = interruptedRush, reading.isConnected {
+            interruptedRush = nil
+            if armedAction == nil, (0..<120).contains(now().timeIntervalSince(rush.date)) {
+                return policy.beginOverride(target: rush.target)
+            }
+        }
         guard let armedAction else { return nil }
         guard (0..<12 * 3_600).contains(now().timeIntervalSince(armedAt)) else {
             self.armedAction = nil
@@ -580,6 +598,12 @@ final class AppModel: ObservableObject {
 
     private func applyAutomaticPolicy(to reading: BatteryReading, isNewSample: Bool) async {
         let previousMode = mode
+        if !reading.isConnected {
+            switch mode {
+            case .override(let target), .overrideDone(let target, _): interruptedRush = (target, now())
+            case .automatic, .thermalHold, .manualHold: break
+            }
+        }
         let decision = policy.evaluate(reading: reading, mode: mode, now: now(), isNewSample: isNewSample)
         await execute(
             decision,
@@ -713,7 +737,8 @@ final class AppModel: ObservableObject {
             }
             mode = decision.mode
             message = successMessage
-            if problem != nil { problem = nil }
+            // Leave a failed click on screen long enough to read.
+            if problem != nil, didSendCommand || abs(now().timeIntervalSince(problemDate)) >= 60 { problem = nil }
             // Sleep can start while a command runs. The last word must be the limit for the new state.
             let latest = requiredLimit(for: mode)
             if didSendCommand, latest != level {

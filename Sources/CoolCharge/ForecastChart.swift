@@ -64,12 +64,11 @@ struct ForecastChart: View {
     }
 
     private func marker(_ plot: Plot) -> some View {
-        let level = forecast.future.first?.percentage ?? Double(forecast.past.last?.percentage ?? 50)
-        return Circle()
+        Circle()
             .fill(isCooling ? theme.heat : theme.cool)
             .overlay(Circle().stroke(theme.background, lineWidth: 3))
             .frame(width: 16, height: 16)
-            .position(plot.point(now, level))
+            .position(plot.point(now, forecast.level))
     }
 
     private var isCooling: Bool {
@@ -116,7 +115,7 @@ struct ForecastChart: View {
                 .padding(.vertical, 3)
                 .background(theme.well, in: RoundedRectangle(cornerRadius: 5))
                 .fixedSize()
-                .position(x: min(plot.size.width - 84, max(84, point.x)), y: 12)
+                .position(x: min(plot.size.width - 100, max(100, point.x)), y: 12)
         }
     }
 
@@ -133,8 +132,8 @@ struct ForecastChart: View {
     }
 
     private var accessibilityValue: String {
-        guard let arrival = forecast.arrival else { return "No change expected" }
-        return "\(Int(arrival.percentage)) percent at about \(arrival.date.formatted(date: .omitted, time: .shortened))"
+        guard let arrival = forecast.arrival else { return "\(Int(forecast.level)) percent now" }
+        return "\(Int(forecast.level)) percent now, \(Int(arrival.percentage)) percent at about \(arrival.date.formatted(date: .omitted, time: .shortened))"
     }
 
     private struct Plot {
@@ -147,7 +146,7 @@ struct ForecastChart: View {
             self.size = size
             base = size.height - axisHeight
             domain = forecast.domain
-            let values = forecast.past.map { Double($0.percentage) } + forecast.future.map(\.percentage)
+            let values = forecast.past.map { Double($0.percentage) } + forecast.future.map(\.percentage) + [forecast.level]
             let low = values.min() ?? 0, high = values.max() ?? 100
             // At least 40 points tall, so a 1% change does not look like a cliff.
             let middle = (low + high) / 2, half = max(20, (high - low) / 2)

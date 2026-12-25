@@ -167,7 +167,14 @@ final class FakeBattery: TelemetrySource, @unchecked Sendable {
     private let lock = NSLock()
     private var reading: BatteryReading
     init(_ reading: BatteryReading) { self.reading = reading }
-    func read() async throws -> BatteryReading { lock.withLock { reading } }
+    private var isFailing = false
+    func fail(_ value: Bool) { lock.withLock { isFailing = value } }
+    func read() async throws -> BatteryReading {
+        try lock.withLock {
+            if isFailing { throw BatteryReaderError.incompleteReading }
+            return reading
+        }
+    }
     func set(percentage: Int? = nil, temperature: Double? = nil, sampleDate: Date? = nil) {
         lock.withLock {
             if let percentage { reading.percentage = percentage }
@@ -196,4 +203,18 @@ final class FakeBackend: ChargeBackend, @unchecked Sendable {
         }
     }
     func readStatus() async throws -> BattStatus { BattStatus(controlMode: controlMode, upperLimit: limit) }
+}
+
+@MainActor
+struct PanelStateTests {
+    @Test func aFailedReadingShowsAProblemOnlyUntilTheNextGoodOne() async throws {
+        let rig = try Rig(percentage: 50, temperature: 30, applePolicy: .active(policyCount: 1))
+        rig.battery.fail(true)
+        await rig.cycle()
+        #expect(rig.model.problem != nil)
+        rig.battery.fail(false)
+        await rig.cycle()
+        #expect(rig.model.problem == nil)
+        #expect(rig.model.forecast?.future.isEmpty == true)
+    }
 }

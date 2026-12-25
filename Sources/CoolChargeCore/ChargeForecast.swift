@@ -36,6 +36,7 @@ public struct ChargeForecast: Equatable, Sendable {
     public static let maximumGap: TimeInterval = 12 * 60
 
     public var now: Date
+    public var level: Double
     public var state: ChargeState
     public var domain: ClosedRange<Date>
     public var past: [HistorySample]
@@ -54,6 +55,7 @@ public struct ChargeForecast: Equatable, Sendable {
         fullTarget: Int,
         percentPerHour: Double?,
         minimumHoldDuration: TimeInterval,
+        resumeTemperature: Double,
         now: Date
     ) -> ChargeForecast {
         let state = state(
@@ -69,6 +71,7 @@ public struct ChargeForecast: Equatable, Sendable {
         }
         let begin = now - (isClose ? closePast : longPast)
         let past = samples.filter { $0.date >= begin && $0.date <= now }
+            .sorted { $0.date < $1.date }  // The clock can move back.
         var end = now + (isClose ? closeFuture : longFuture)
         if case .resting(_, let deadline?) = state {
             end = max(end, min(deadline + 1_800, now + 24 * 3_600))
@@ -76,7 +79,10 @@ public struct ChargeForecast: Equatable, Sendable {
 
         let route: (start: Date, target: Int)? = switch state {
         case .charging(let target), .boosting(let target): (now, target)
-        case .cooling(let until): (max(now, until ?? now + 120), plan.effectiveTarget)
+        case .cooling(let until?): (until, plan.effectiveTarget)
+        // After the minimum hold only the temperature decides, so a warm battery has no known time.
+        case .cooling(nil):
+            reading.temperatureCelsius <= resumeTemperature ? (now + 120, plan.effectiveTarget) : nil
         case .resting(let start?, _): (max(now, start), fullTarget)
         case .onBattery, .resting, .atTarget, .onHold, .waiting: nil
         }
@@ -105,7 +111,7 @@ public struct ChargeForecast: Equatable, Sendable {
         }
 
         return ChargeForecast(
-            now: now, state: state, domain: begin...end, past: past,
+            now: now, level: level, state: state, domain: begin...end, past: past,
             pauses: pauses(in: past), future: future, arrival: arrival
         )
     }
@@ -170,7 +176,7 @@ public struct ChargeForecast: Equatable, Sendable {
         }
         // `batt` lets the charge fall 2% before it charges again, so 78% still counts as 80%.
         let reachesTarget = reading.percentage >= plan.effectiveTarget - 2 && !reading.isCharging
-        if plan.phase == .resting, reachesTarget {
+        if plan.phase == .resting, reachesTarget, reading.percentage < fullTarget - 2 {
             return .resting(start: plan.chargeStart, deadline: plan.deadline)
         }
         if reachesTarget || reading.percentage >= fullTarget { return .atTarget }

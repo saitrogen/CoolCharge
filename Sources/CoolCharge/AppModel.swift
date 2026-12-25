@@ -17,6 +17,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var message = "Reading battery…"
     /// A failure the user should see. Cleared by the next success.
     @Published private(set) var problem: String?
+    private var isReadingProblem = false
     @Published private(set) var backendAvailable = false
     @Published private(set) var backendSetupState: BackendSetupState = .checking
     @Published private(set) var appleChargingPolicyStatus: AppleChargingPolicyStatus = .unavailable
@@ -310,6 +311,10 @@ final class AppModel: ObservableObject {
             let isNewSample = newReading.sampleDate == nil || newReading.sampleDate != lastSampleDate
             lastSampleDate = newReading.sampleDate
             reading = newReading
+            if isReadingProblem {
+                isReadingProblem = false
+                problem = nil
+            }
             updatePollingInterval()
 
             let shouldCheckReadiness = forceReadinessCheck || now() >= nextReadinessCheck
@@ -369,6 +374,7 @@ final class AppModel: ObservableObject {
         } catch {
             message = error.localizedDescription
             problem = message
+            isReadingProblem = true
         }
     }
 
@@ -452,7 +458,7 @@ final class AppModel: ObservableObject {
     /// The recent past and expected future of the charge, for the panel.
     var forecast: ChargeForecast? {
         guard let reading else { return nil }
-        return ChargeForecast.make(
+        var forecast = ChargeForecast.make(
             samples: historySamples,
             reading: reading,
             mode: mode,
@@ -460,8 +466,23 @@ final class AppModel: ObservableObject {
             fullTarget: targetPercentage,
             percentPerHour: historySummary.percentPerHour,
             minimumHoldDuration: minimumHoldDuration,
+            resumeTemperature: resumeTemperature,
             now: now()
         )
+        if !chargeControlReady {
+            // CoolCharge only watches, so it has no plan to show.
+            forecast.future = []
+            forecast.arrival = nil
+        }
+        return forecast
+    }
+
+    /// The level that plugging in would charge to now.
+    var plugInTarget: Int {
+        guard deskModeEnabled, let reading else { return targetPercentage }
+        var connected = reading
+        connected.isConnected = true
+        return planner.plan(reading: connected, now: now()).effectiveTarget
     }
 
     /// The level automatic mode aims for now: the full target, or the desk-mode resting level.

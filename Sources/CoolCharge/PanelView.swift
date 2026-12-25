@@ -66,7 +66,7 @@ struct PanelView: View {
 
             Menu {
                 Button("Hold at this level") { model.holdNow() }
-                    .disabled(!canCommand || !isConnected || model.isHolding)
+                    .disabled(!canCommand || !isConnected || isManualHold)
                 Button("Charge to 100%") { model.chargeNow(to: 100) }
                     .disabled(!canCommand || !isConnected)
                 Divider()
@@ -114,6 +114,11 @@ struct PanelView: View {
         model.mode == .automatic && model.reading?.isCharging == true && model.chargeControlReady
     }
 
+    private var isManualHold: Bool {
+        if case .manualHold = model.mode { return true }
+        return false
+    }
+
     private var canCommand: Bool { model.chargeControlReady && !model.isCommandPending }
     private var isConnected: Bool { model.reading?.isConnected == true }
 
@@ -140,7 +145,9 @@ struct PanelText {
         switch forecast.state {
         case .onBattery:
             title = "On battery"
-            detail = "Plug in to charge to \(model.automaticTarget)%"
+            detail = Int(forecast.level) < model.plugInTarget
+                ? "Plug in to charge to \(model.plugInTarget)%"
+                : "No need to plug in now"
         case .charging:
             title = "Charging"
             detail = arrival ?? "Almost at \(model.automaticTarget)%"

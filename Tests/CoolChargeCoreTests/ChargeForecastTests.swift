@@ -27,6 +27,22 @@ struct ChargeForecastTests {
         #expect(make(percentage: 60, mode: hold).state == .cooling(until: nil))
     }
 
+    @Test func aHotBatteryAfterTheHoldPromisesNoTime() {
+        let hold = ControlMode.thermalHold(since: now - 3_600, heldAt: 60, coolReadings: 0)
+        #expect(make(percentage: 60, mode: hold, temperature: 42).arrival == nil)
+        #expect(make(percentage: 60, mode: hold, temperature: 32).arrival != nil)
+    }
+
+    @Test func samplesOutOfOrderDoNotCrash() {
+        let samples = [sample(-60, 60, paused: true), sample(-600, 60), sample(-300, 60, paused: true)]
+        #expect(make(percentage: 60, samples: samples).pauses == [(now - 300)...(now - 60)])
+    }
+
+    @Test func aboveTheTargetNothingIsPlanned() {
+        let plan = ChargePlan(effectiveTarget: 80, phase: .resting, chargeStart: now + 60, deadline: now + 4_000)
+        #expect(make(percentage: 90, plan: plan).state == .atTarget)
+    }
+
     @Test func restingShowsTheWholeWayToTheDeadline() {
         let plan = ChargePlan(
             effectiveTarget: 60, phase: .resting, chargeStart: now + 36_000, deadline: now + 40_000
@@ -87,15 +103,16 @@ struct ChargeForecastTests {
     private func make(
         percentage: Int, isConnected: Bool = true, isCharging: Bool = false, mode: ControlMode = .automatic,
         plan: ChargePlan = ChargePlan(effectiveTarget: 80, phase: .standard), rate: Double? = nil,
-        samples: [HistorySample] = []
+        samples: [HistorySample] = [], temperature: Double = 30
     ) -> ChargeForecast {
         ChargeForecast.make(
             samples: samples,
             reading: BatteryReading(
-                percentage: percentage, temperatureCelsius: 30, isConnected: isConnected,
+                percentage: percentage, temperatureCelsius: temperature, isConnected: isConnected,
                 isCharging: isCharging, cycleCount: 1
             ),
-            mode: mode, plan: plan, fullTarget: 80, percentPerHour: rate, minimumHoldDuration: 300, now: now
+            mode: mode, plan: plan, fullTarget: 80, percentPerHour: rate, minimumHoldDuration: 300,
+            resumeTemperature: 33, now: now
         )
     }
 }

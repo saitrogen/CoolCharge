@@ -50,7 +50,6 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var updates: UpdateController
     @Binding var tab: SettingsTab
-    @AppStorage("hasCompletedWelcome") private var hasCompletedWelcome = false
     @State private var loginEnabled = false  // Read in onAppear; the check is slow.
     @State private var loginMessage: String?
 
@@ -61,7 +60,6 @@ struct SettingsView: View {
             app.tabItem { Label("App", systemImage: "gearshape") }.tag(SettingsTab.app)
             ScrollView {
                 SetupView(model: model) {
-                    hasCompletedWelcome = true
                     SettingsWindow.shared.close()
                 }
                 .padding(20)

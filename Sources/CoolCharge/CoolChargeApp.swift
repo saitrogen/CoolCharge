@@ -504,7 +504,7 @@ struct CoolChargeView: View {
 
                     if model.deskModeEnabled {
                         Divider().padding(.leading, 35)
-                        settingRow(icon: "battery.50percent", title: "Rest level", subtitle: "Never drains the battery to get there") {
+                        settingRow(icon: "battery.50percent", title: "Rest level", subtitle: "Does not drain the battery to get there") {
                             HStack(spacing: 7) {
                                 Text("\(model.restLevel)%")
                                     .font(.headline.monospacedDigit())

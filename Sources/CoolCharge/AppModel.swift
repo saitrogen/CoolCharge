@@ -230,7 +230,7 @@ final class AppModel: ObservableObject {
         case .thermalHold(_, let heldAt, _):
             return "Charging paused at \(heldAt)% · adapter powers the Mac."
         case .manualHold(let heldAt):
-            return "Held at \(heldAt)% until you select Resume Auto or Charge Now."
+            return "Held at \(heldAt)% until you unplug, or select Automatic or Charge Now."
         case .override(let target):
             return "Temperature rule temporarily ignored until \(target)%."
         }
@@ -276,7 +276,11 @@ final class AppModel: ObservableObject {
     }
 
     var chargeControlReady: Bool {
-        backendAvailable && (usesNativeControl || (appleSettingsConfirmed && !appleChargingPolicyStatus.hasActivePolicy))
+        backendAvailable && isControlAllowed
+    }
+
+    private var isControlAllowed: Bool {
+        usesNativeControl || (appleSettingsConfirmed && !appleChargingPolicyStatus.hasActivePolicy)
     }
 
     /// On macOS 27, `batt` controls charging through Apple's own charge limit. That policy
@@ -403,11 +407,14 @@ final class AppModel: ObservableObject {
             updatePollingInterval()
 
             let shouldCheckReadiness = forceReadinessCheck || now() >= nextReadinessCheck
+                || nextReadinessCheck.timeIntervalSince(now()) > TelemetryPollingPolicy.backgroundInterval
             if shouldCheckReadiness {
-                backendStatus = try? await batt.readStatus()
-                backendAvailable = backendStatus != nil
+                let status = try? await batt.readStatus()
+                backendAvailable = status != nil
+                // After a failure, the last known control mode is still the best answer.
+                backendStatus = status ?? backendStatus
                 // Another program changed the limit, or a late command replaced it. Send ours again.
-                if let actual = backendStatus?.upperLimit, actual != lastRequestedLimit {
+                if let actual = status?.upperLimit, actual != lastRequestedLimit {
                     lastRequestedLimit = nil
                 }
                 backendSetupState = backendAvailable
@@ -427,7 +434,7 @@ final class AppModel: ObservableObject {
             if chargeControlReady {
                 message = "Monitoring battery telemetry"
             } else if batt.isAvailable {
-                didSynchronizeBackend = false
+                // Keep the mode: a short backend failure must not cancel a hold or an override.
                 lastRequestedLimit = nil
                 if !backendAvailable {
                     message = "batt is installed — daemon setup required"
@@ -495,6 +502,10 @@ final class AppModel: ObservableObject {
 
     func chargeNow(to target: Int) {
         guard chargeControlReady else { return }
+        guard reading?.isConnected == true else {
+            message = "Connect the charger first"
+            return
+        }
         apply(
             policy.beginOverride(target: target),
             successMessage: "Temperature override active until \(target)%"
@@ -506,6 +517,7 @@ final class AppModel: ObservableObject {
             refresh()
             return
         }
+        plan = planner.plan(reading: reading, now: now())
         apply(policy.resumeAutomatic(reading: reading, now: now()), successMessage: "Charge target set to \(targetPercentage)%")
     }
 
@@ -592,7 +604,7 @@ final class AppModel: ObservableObject {
 
     /// Blocks briefly, because sleep and quit do not wait for async work.
     private func applyLimitNow(_ level: Int) {
-        guard chargeControlReady, didSynchronizeBackend else { return }
+        guard isControlAllowed, didSynchronizeBackend else { return }
         guard lastRequestedLimit != level || isCommandPending else { return }
         do {
             try batt.setLimitBlocking(level)
@@ -615,7 +627,7 @@ final class AppModel: ObservableObject {
         let now = self.now()
         // On battery only a rough record is useful, so write less often.
         if !reading.isConnected, let last = historySamples.last, !last.isConnected,
-           now.timeIntervalSince(last.date) < 300 { return }
+           (0..<300).contains(now.timeIntervalSince(last.date)) { return }
         var isPaused = false
         if case .thermalHold = mode { isPaused = true }
         let sample = HistorySample(

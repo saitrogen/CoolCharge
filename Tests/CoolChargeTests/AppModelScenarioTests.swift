@@ -136,8 +136,7 @@ final class Rig {
         controlMode: BattStatus.ControlMode = .firmware
     ) throws {
         let name = "CoolChargeTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defaults.removePersistentDomain(forName: name)
+        let defaults = try #require(UserDefaults(suiteName: FileManager.default.temporaryDirectory.appendingPathComponent(name).path))
         defaults.set(true, forKey: "appleSettingsConfirmed")
         battery = FakeBattery(BatteryReading(
             percentage: percentage, temperatureCelsius: temperature, isConnected: true,

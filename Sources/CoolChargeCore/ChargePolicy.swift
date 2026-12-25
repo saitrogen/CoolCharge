@@ -131,7 +131,9 @@ public struct ChargePolicy: Sendable {
         case .manualHold:
             return PolicyDecision(mode: mode, command: .none)
 
-        case .thermalHold(let since, let heldAt, let coolReadings):
+        case .thermalHold(let start, let heldAt, let coolReadings):
+            // If the clock moved back, count the hold from now instead of from the future.
+            let since = min(start, now)
             let heldLongEnough = now.timeIntervalSince(since) >= minimumHoldDuration
             let isCool = reading.temperatureCelsius <= resumeTemperature
             let updatedCoolReadings = !isNewSample
@@ -188,7 +190,8 @@ public struct ChargePolicy: Sendable {
         case .override(let overrideTarget):
             return clamped(overrideTarget)
         case .automatic:
-            guard reading.isConnected, reading.percentage < target else { return clamped(target) }
+            // Also when unplugged: the charger can be connected while the Mac sleeps.
+            guard reading.percentage < target else { return clamped(target) }
             if reading.temperatureCelsius >= temperatureLimit {
                 return clamped(reading.percentage)
             }

@@ -34,8 +34,8 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - **Top Up** temporarily ignores the threshold until 100% is reached.
 - Finishing or cancelling an override always restores the normal charge target, even when the battery is already above it.
 - Before sleep, the limit becomes about 3% above the current charge (6% with native macOS 27 control). Short background wakes check the temperature and allow the next step only with a fresh, cool reading. Overnight charging can therefore be slower.
-- **Desk mode** never discharges the battery on purpose. If the charge is above the rest level, CoolCharge holds it there.
-- **Ready by** starts early enough for the measured charging speed. Heat protection still has priority, so a hot battery can be late.
+- **Desk mode** never discharges the battery on purpose. If the charge is between the rest level and the charge target, CoolCharge holds it there. Above the charge target, firmware may use the battery until it reaches the target.
+- **Ready by** starts early enough for the measured charging speed. Heat protection still has priority, so a hot battery can be late. A sleeping Mac charges only during short background wakes, so for the most reliable result keep the Mac awake.
 - Quitting restores the normal charge target, so a cooling hold is never left behind. A crash or forced quit cannot do this; opening CoolCharge again corrects it.
 - `batt` does not accept limits below 13%, so a pause below that level takes effect at 13%.
 - Apple firmware thermal protection is never disabled.
@@ -59,7 +59,7 @@ On first launch, CoolCharge’s setup assistant checks battery telemetry, distin
 
 ### macOS 27
 
-On macOS 27, `batt` 0.9 and later can use Apple's own charge limit. CoolCharge recognizes this mode and does not report it as a conflict. macOS may then use the battery until it reaches the limit, even while plugged in. `batt` has an experimental option to prevent this; see its documentation. CoolCharge has not been tested on a Mac with macOS 27.
+On macOS 27, `batt` 0.9 and later can use Apple's own charge limit. CoolCharge recognizes this mode and does not report it as a conflict. macOS may then use the battery until it reaches the limit, even while plugged in. Charging also restarts only about 5% below a limit, so a target very close to the current charge may not start charging. `batt` has an experimental option to prevent this; see its documentation. CoolCharge has not been tested on a Mac with macOS 27.
 
 ## Requirements
 

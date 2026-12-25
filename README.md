@@ -17,7 +17,11 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - Thermal pause and resume hysteresis to avoid rapid charge switching.
 - Manual **Use Adapter Only at Current Level** hold at any charge percentage.
 - **Charge Now** and **Top Up** overrides for times when charge is more urgent than the custom temperature rule.
-- Native SwiftUI interface with no background account, analytics, or cloud service.
+- **Sleep protection:** a sleeping Mac may charge only a small step until the temperature is checked again.
+- **Desk mode** rests the battery at a lower level, and **Ready by** reaches the full target at a time you choose.
+- **Last 7 Days** shows time charged hot, peak temperature, pauses, and a 24-hour temperature line.
+- Start at login, and signed in-app updates that you approve.
+- Native SwiftUI interface with no account and no analytics. Battery history stays on your Mac. The only network request is the update check to GitHub, which you can turn off.
 
 ## Behaviour
 
@@ -29,6 +33,11 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - **Charge Now** temporarily ignores the custom temperature threshold until the normal target is reached.
 - **Top Up** temporarily ignores the threshold until 100% is reached.
 - Finishing or cancelling an override always restores the normal charge target, even when the battery is already above it.
+- Before sleep, the limit becomes about 3% above the current charge (6% with native macOS 27 control). Short background wakes check the temperature and allow the next step only with a fresh, cool reading. Overnight charging can therefore be slower.
+- **Desk mode** never discharges the battery on purpose. If the charge is between the rest level and the charge target, CoolCharge holds it there. Above the charge target, firmware may use the battery until it reaches the target.
+- **Ready by** starts early enough for the measured charging speed. Heat protection still has priority, so a hot battery can be late. A sleeping Mac charges only during short background wakes, so for the most reliable result keep the Mac awake.
+- Quitting restores the normal charge target, so a cooling hold is never left behind. A crash or forced quit cannot do this; opening CoolCharge again corrects it.
+- `batt` does not accept limits below 13%, so a pause below that level takes effect at 13%.
 - Apple firmware thermal protection is never disabled.
 
 ## Charging backend and setup
@@ -47,6 +56,10 @@ Do not install `batt` using multiple methods at the same time. Disable macOS **O
 Until `batt` is installed, CoolCharge operates as a read-only battery-temperature monitor and its charging buttons remain disabled.
 
 On first launch, CoolCharge’s setup assistant checks battery telemetry, distinguishes a missing `batt` installation from a stopped daemon, and inspects macOS for active Apple charging policies. It provides copyable setup commands and direct links to Terminal, the official `batt` guide, and Battery Settings. Because macOS does not reliably expose both Battery Settings switch positions through a public API, the assistant asks for one manual confirmation after reporting everything it can verify.
+
+### macOS 27
+
+On macOS 27, `batt` 0.9 and later can use Apple's own charge limit. CoolCharge recognizes this mode and does not report it as a conflict. macOS may then use the battery until it reaches the limit, even while plugged in. Charging also restarts only about 5% below a limit, so a target very close to the current charge may not start charging. `batt` has an experimental option to prevent this; see its documentation. CoolCharge has not been tested on a Mac with macOS 27.
 
 ## Requirements
 

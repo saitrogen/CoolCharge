@@ -1,3 +1,4 @@
+import AppKit
 import CoolChargeCore
 import Foundation
 import SwiftUI
@@ -14,6 +15,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var reading: BatteryReading?
     @Published private(set) var mode: ControlMode = .automatic
     @Published private(set) var message = "Reading battery…"
+    /// A failure the user should see. Cleared by the next success.
+    @Published private(set) var problem: String?
+    private var isReadingProblem = false
     @Published private(set) var backendAvailable = false
     @Published private(set) var backendSetupState: BackendSetupState = .checking
     @Published private(set) var appleChargingPolicyStatus: AppleChargingPolicyStatus = .unavailable
@@ -27,15 +31,39 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(temperatureLimit, forKey: Keys.temperature) }
     }
 
+    /// Desk mode rests the battery at `restLevel` instead of the full target.
+    @Published var deskModeEnabled: Bool {
+        didSet { defaults.set(deskModeEnabled, forKey: Keys.deskMode) }
+    }
+    @Published var restLevel: Int {
+        didSet { defaults.set(restLevel, forKey: Keys.restLevel) }
+    }
+    @Published var readyByEnabled: Bool {
+        didSet { defaults.set(readyByEnabled, forKey: Keys.readyByEnabled) }
+    }
+    @Published var readyByMinuteOfDay: Int {
+        didSet { defaults.set(readyByMinuteOfDay, forKey: Keys.readyByMinute) }
+    }
+    @Published private(set) var plan: ChargePlan?
+    @Published private(set) var backendStatus: BattStatus?
+    @Published private(set) var historySamples: [HistorySample] = []
+    @Published private(set) var historySummary = HistorySummary.make(from: [], since: .distantPast)
+
     private enum Keys {
+        static let deskMode = "deskModeEnabled"
+        static let restLevel = "restLevel"
+        static let readyByEnabled = "readyByEnabled"
+        static let readyByMinute = "readyByMinuteOfDay"
         static let target = "targetPercentage"
         static let temperature = "temperatureLimit"
         static let appleSettingsConfirmed = "appleSettingsConfirmed"
     }
 
-    private let defaults = UserDefaults.standard
-    private let reader = BatteryReader()
-    private let batt = BattClient()
+    private let defaults: UserDefaults
+    private let reader: any TelemetrySource
+    private let batt: any ChargeBackend
+    private let inspectApplePolicy: @Sendable () -> AppleChargingPolicyStatus
+    private let now: () -> Date
     private var timer: Timer?
     private var isRefreshing = false
     private var hasStarted = false
@@ -45,34 +73,59 @@ final class AppModel: ObservableObject {
     private var nextReadinessCheck = Date.distantPast
     private var didSynchronizeBackend = false
     private var lastRequestedLimit: Int?
+    private let systemEvents = SystemEvents()
+    private var terminationObserver: NSObjectProtocol?
+    private let historyStore: ChargeHistoryStore
+    /// True from the sleep notification until a full wake. Background wakes keep it true.
+    private var isAsleep = false
+    private var lastSampleDate: Date?
+
+    private static let historyDays = 7.0
+    /// The app gets only short background wakes during sleep, so it checks quickly.
+    private static let asleepInterval: TimeInterval = 15
+    /// macOS refreshes the sensor about every 60 seconds. Older data is from before sleep.
+    private static let maximumSampleAge: TimeInterval = 90
+
+    static var historyURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CoolCharge/history.jsonl")
+    }
 
     private let resumeTemperatureDelta = 2.0
     private let minimumHoldDuration: TimeInterval = 300
     private let requiredCoolReadings = 2
 
-    init() {
+    init(
+        defaults: UserDefaults = .standard,
+        reader: any TelemetrySource = BatteryReader(),
+        batt: any ChargeBackend = BattClient(),
+        historyURL: URL = AppModel.historyURL,
+        inspectApplePolicy: @escaping @Sendable () -> AppleChargingPolicyStatus = {
+            AppleChargingPolicyInspector.inspectSystemPreferences()
+        },
+        now: @escaping () -> Date = { Date() },
+        startsAutomatically: Bool = true
+    ) {
+        self.defaults = defaults
+        self.reader = reader
+        self.batt = batt
+        self.inspectApplePolicy = inspectApplePolicy
+        self.now = now
+        historyStore = ChargeHistoryStore(fileURL: historyURL)
         let savedTarget = defaults.integer(forKey: Keys.target)
         targetPercentage = savedTarget == 0 ? 80 : savedTarget
         let savedTemperature = defaults.double(forKey: Keys.temperature)
         temperatureLimit = savedTemperature == 0 ? 35 : savedTemperature
         appleSettingsConfirmed = defaults.bool(forKey: Keys.appleSettingsConfirmed)
+        deskModeEnabled = defaults.bool(forKey: Keys.deskMode)
+        let savedRestLevel = defaults.integer(forKey: Keys.restLevel)
+        restLevel = savedRestLevel == 0 ? 60 : savedRestLevel
+        readyByEnabled = defaults.bool(forKey: Keys.readyByEnabled)
+        readyByMinuteOfDay = defaults.object(forKey: Keys.readyByMinute) as? Int ?? 9 * 60
         backendAvailable = false
+        guard startsAutomatically else { return }
         Task { @MainActor [weak self] in
             self?.start()
-        }
-    }
-
-    var modeTitle: String {
-        switch mode {
-        case .automatic:
-            guard let reading else { return "Automatic" }
-            if !reading.isConnected { return "Automatic · On battery" }
-            if reading.isCharging { return "Automatic · Charging" }
-            if reading.percentage >= targetPercentage { return "Automatic · Target held" }
-            return "Automatic · Ready"
-        case .thermalHold: return "Automatic · Cooling hold"
-        case .manualHold: return "Manual · Adapter hold"
-        case .override(let target): return "Override · Charging to \(target)%"
         }
     }
 
@@ -123,83 +176,8 @@ final class AppModel: ObservableObject {
         )
     }
 
-    var stateSymbol: String {
-        switch mode {
-        case .thermalHold: "snowflake"
-        case .manualHold: "pause.circle.fill"
-        case .override: "bolt.fill"
-        case .automatic:
-            reading?.isCharging == true ? "bolt.fill" : "battery.75percent"
-        }
-    }
-
-    var statusTitle: String {
-        guard let reading else { return "Reading battery…" }
-        switch mode {
-        case .automatic:
-            if !reading.isConnected { return "Running on battery" }
-            if reading.isCharging { return "Charging automatically" }
-            if reading.percentage >= targetPercentage { return "Charge target reached" }
-            return "Automatic control ready"
-        case .thermalHold:
-            return "Cooling hold"
-        case .manualHold:
-            return "Manual adapter-only hold"
-        case .override(let target):
-            return "Charge Now to \(target)%"
-        }
-    }
-
-    var statusDetail: String {
-        guard let reading else { return "Waiting for a sensor reading." }
-        switch mode {
-        case .automatic:
-            if !reading.isConnected {
-                return "Connect the charger to charge toward \(targetPercentage)%."
-            }
-            if reading.isCharging {
-                return "Charging toward \(targetPercentage)% · pauses at \(formattedTemperatureLimit)."
-            }
-            return "Adapter connected · firmware target \(targetPercentage)%."
-        case .thermalHold(_, let heldAt, _):
-            return "Charging paused at \(heldAt)% · adapter powers the Mac."
-        case .manualHold(let heldAt):
-            return "Held at \(heldAt)% until you select Resume Auto or Charge Now."
-        case .override(let target):
-            return "Temperature rule temporarily ignored until \(target)%."
-        }
-    }
-
-    var thermalResumeDate: Date? {
-        guard case .thermalHold(let since, _, _) = mode else { return nil }
-        return since.addingTimeInterval(minimumHoldDuration)
-    }
-
-    func thermalProgressText(at date: Date) -> String? {
-        guard
-            let resumeDate = thermalResumeDate,
-            let reading,
-            case .thermalHold(_, _, let coolReadings) = mode
-        else { return nil }
-        let remaining = max(0, Int(ceil(resumeDate.timeIntervalSince(date))))
-        if remaining > 0 {
-            return String(format: "Earliest resume %d:%02d", remaining / 60, remaining % 60)
-        }
-        if reading.temperatureCelsius > resumeTemperature {
-            return "Waiting to cool to \(formattedResumeTemperature)"
-        }
-        if coolReadings < requiredCoolReadings {
-            return "Confirming cool reading \(coolReadings) of \(requiredCoolReadings)"
-        }
-        return "Ready to resume"
-    }
-
     private var formattedTemperatureLimit: String {
         String(format: "%.0f°C", temperatureLimit)
-    }
-
-    private var formattedResumeTemperature: String {
-        String(format: "%.0f°C", resumeTemperature)
     }
 
     var isHolding: Bool {
@@ -210,16 +188,21 @@ final class AppModel: ObservableObject {
     }
 
     var chargeControlReady: Bool {
-        backendAvailable && appleSettingsConfirmed && !appleChargingPolicyStatus.hasActivePolicy
+        backendAvailable && isControlAllowed
+    }
+
+    private var isControlAllowed: Bool {
+        usesNativeControl || (appleSettingsConfirmed && !appleChargingPolicyStatus.hasActivePolicy)
+    }
+
+    /// On macOS 27, `batt` controls charging through Apple's own charge limit. That policy
+    /// is then CoolCharge's own work and not a conflict.
+    var usesNativeControl: Bool {
+        backendStatus?.controlMode == .native
     }
 
     var setupIsReady: Bool {
         reading != nil && chargeControlReady
-    }
-
-    var monitoringStatus: String {
-        let state = chargeControlReady ? "Live" : "Setup"
-        return "\(state) · \(Int(pollingInterval.rounded()))s"
     }
 
     var backendSetupCommand: String {
@@ -267,6 +250,17 @@ final class AppModel: ObservableObject {
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
+        systemEvents.onWillSleep = { [weak self] in self?.prepareForSleep() }
+        systemEvents.onDidWake = { [weak self] in self?.finishSleep() }
+        systemEvents.start()
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restoreTargetBeforeQuit() }
+        }
+        loadHistory()
         refresh(forceReadinessCheck: true)
     }
 
@@ -287,76 +281,100 @@ final class AppModel: ObservableObject {
             queuedReadinessCheck = queuedReadinessCheck || forceReadinessCheck
             return
         }
+        isRefreshing = true
         timer?.invalidate()
         timer = nil
-        isRefreshing = true
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                isRefreshing = false
-                if refreshRequestedAfterCurrent {
-                    let shouldCheckReadiness = queuedReadinessCheck
-                    refreshRequestedAfterCurrent = false
-                    queuedReadinessCheck = false
-                    Task { @MainActor [weak self] in
-                        self?.refresh(forceReadinessCheck: shouldCheckReadiness)
-                    }
-                } else {
-                    schedulePollingTimer()
+            await self?.performRefresh(forceReadinessCheck: forceReadinessCheck)
+        }
+    }
+
+    /// One complete cycle: read the battery, check the backend, then apply the policy.
+    func performRefresh(forceReadinessCheck: Bool = false) async {
+        isRefreshing = true
+        defer {
+            isRefreshing = false
+            if refreshRequestedAfterCurrent {
+                let shouldCheckReadiness = queuedReadinessCheck
+                refreshRequestedAfterCurrent = false
+                queuedReadinessCheck = false
+                Task { @MainActor [weak self] in
+                    self?.refresh(forceReadinessCheck: shouldCheckReadiness)
                 }
+            } else {
+                schedulePollingTimer()
             }
-            do {
-                let newReading = try await reader.read()
-                reading = newReading
-                updatePollingInterval()
-
-                let shouldCheckReadiness = forceReadinessCheck || Date() >= nextReadinessCheck
-                if shouldCheckReadiness {
-                    backendAvailable = await batt.isReady()
-                    backendSetupState = backendAvailable
-                        ? .ready
-                        : (batt.isAvailable ? .daemonUnavailable : .notInstalled)
-
-                    appleChargingPolicyStatus = await Task.detached(priority: .utility) {
-                        AppleChargingPolicyInspector.inspectSystemPreferences()
-                    }.value
-                    if appleChargingPolicyStatus.hasActivePolicy {
-                        appleSettingsConfirmed = false
-                        defaults.set(false, forKey: Keys.appleSettingsConfirmed)
-                    }
-                    nextReadinessCheck = Date().addingTimeInterval(TelemetryPollingPolicy.backgroundInterval)
-                }
-
-                if chargeControlReady {
-                    message = "Monitoring battery telemetry"
-                } else if batt.isAvailable {
-                    didSynchronizeBackend = false
-                    lastRequestedLimit = nil
-                    if !backendAvailable {
-                        message = "batt is installed — daemon setup required"
-                    } else if appleChargingPolicyStatus.hasActivePolicy {
-                        message = "Apple charging policy detected — setup required"
-                    } else {
-                        message = "Review Apple charging settings to finish setup"
-                    }
-                } else {
-                    didSynchronizeBackend = false
-                    lastRequestedLimit = nil
-                    message = "Monitoring only — batt is not installed"
-                }
-                if chargeControlReady && !didSynchronizeBackend {
-                    let decision = policy.resumeAutomatic(reading: newReading)
-                    didSynchronizeBackend = await execute(
-                        decision,
-                        successMessage: "Automatic temperature control enabled"
-                    )
-                } else if chargeControlReady {
-                    await applyAutomaticPolicy(to: newReading)
-                }
-            } catch {
-                message = error.localizedDescription
+        }
+        do {
+            let newReading = try await reader.read()
+            let isNewSample = newReading.sampleDate == nil || newReading.sampleDate != lastSampleDate
+            lastSampleDate = newReading.sampleDate
+            reading = newReading
+            if isReadingProblem {
+                isReadingProblem = false
+                problem = nil
             }
+            updatePollingInterval()
+
+            let shouldCheckReadiness = forceReadinessCheck || now() >= nextReadinessCheck
+                || nextReadinessCheck.timeIntervalSince(now()) > TelemetryPollingPolicy.backgroundInterval
+            if shouldCheckReadiness {
+                let status = try? await batt.readStatus()
+                backendAvailable = status != nil
+                // After a failure, the last known control mode is still the best answer.
+                backendStatus = status ?? backendStatus
+                // Another program changed the limit, or a late command replaced it. Send ours again.
+                if let actual = status?.upperLimit, actual != lastRequestedLimit {
+                    lastRequestedLimit = nil
+                }
+                backendSetupState = backendAvailable
+                    ? .ready
+                    : (batt.isAvailable ? .daemonUnavailable : .notInstalled)
+
+                appleChargingPolicyStatus = await Task.detached(priority: .utility) { [inspectApplePolicy] in
+                    inspectApplePolicy()
+                }.value
+                if appleChargingPolicyStatus.hasActivePolicy && !usesNativeControl {
+                    appleSettingsConfirmed = false
+                    defaults.set(false, forKey: Keys.appleSettingsConfirmed)
+                }
+                nextReadinessCheck = now().addingTimeInterval(TelemetryPollingPolicy.backgroundInterval)
+            }
+
+            if chargeControlReady {
+                message = "Monitoring battery telemetry"
+            } else if batt.isAvailable {
+                // Keep the mode: a short backend failure must not cancel a hold or an override.
+                lastRequestedLimit = nil
+                if !backendAvailable {
+                    message = "batt is installed — daemon setup required"
+                } else if appleChargingPolicyStatus.hasActivePolicy {
+                    message = "Apple charging policy detected — setup required"
+                } else {
+                    message = "Review Apple charging settings to finish setup"
+                }
+            } else {
+                didSynchronizeBackend = false
+                lastRequestedLimit = nil
+                message = "Monitoring only — batt is not installed"
+            }
+            plan = planner.plan(reading: newReading, now: now())
+            if isAsleep, !isFresh(newReading) {
+                // A reading from before sleep must never allow more charging.
+            } else if chargeControlReady && !didSynchronizeBackend {
+                didSynchronizeBackend = await execute(
+                    policy.resumeAutomatic(reading: newReading, now: now()),
+                    successMessage: "Automatic temperature control enabled"
+                )
+            } else if chargeControlReady {
+                await applyAutomaticPolicy(to: newReading, isNewSample: isNewSample)
+            }
+            if isNewSample { recordHistory(newReading) }
+        } catch {
+            message = error.localizedDescription
+            problem = message
+            isReadingProblem = true
         }
     }
 
@@ -366,6 +384,7 @@ final class AppModel: ObservableObject {
             reading: reading,
             temperatureLimit: temperatureLimit
         )
+        if isAsleep { pollingInterval = Self.asleepInterval }
     }
 
     private func schedulePollingTimer() {
@@ -389,13 +408,17 @@ final class AppModel: ObservableObject {
     func resumeAutomatic() {
         guard chargeControlReady, let reading else { return }
         apply(
-            policy.resumeAutomatic(reading: reading),
+            policy.resumeAutomatic(reading: reading, now: now()),
             successMessage: "Automatic temperature control enabled"
         )
     }
 
     func chargeNow(to target: Int) {
         guard chargeControlReady else { return }
+        guard reading?.isConnected == true else {
+            message = "Connect the charger first"
+            return
+        }
         apply(
             policy.beginOverride(target: target),
             successMessage: "Temperature override active until \(target)%"
@@ -407,7 +430,8 @@ final class AppModel: ObservableObject {
             refresh()
             return
         }
-        apply(policy.resumeAutomatic(reading: reading), successMessage: "Charge target set to \(targetPercentage)%")
+        plan = planner.plan(reading: reading, now: now())
+        apply(policy.resumeAutomatic(reading: reading, now: now()), successMessage: "Charge target set to \(targetPercentage)%")
     }
 
     func temperatureChanged() {
@@ -415,12 +439,60 @@ final class AppModel: ObservableObject {
             refresh()
             return
         }
-        apply(policy.resumeAutomatic(reading: reading), successMessage: "Pause temperature set to \(formattedTemperatureLimit)")
+        apply(policy.resumeAutomatic(reading: reading, now: now()), successMessage: "Pause temperature set to \(formattedTemperatureLimit)")
+    }
+
+    func planChanged() {
+        refresh()
+    }
+
+    private var planner: ChargePlanner {
+        ChargePlanner(
+            target: targetPercentage,
+            restLevel: deskModeEnabled ? restLevel : nil,
+            readyByMinuteOfDay: readyByEnabled ? readyByMinuteOfDay : nil,
+            percentPerHour: historySummary.percentPerHour ?? 25
+        )
+    }
+
+    /// The recent past and expected future of the charge, for the panel.
+    var forecast: ChargeForecast? {
+        guard let reading else { return nil }
+        var forecast = ChargeForecast.make(
+            samples: historySamples,
+            reading: reading,
+            mode: mode,
+            plan: plan ?? planner.plan(reading: reading, now: now()),
+            fullTarget: targetPercentage,
+            percentPerHour: historySummary.percentPerHour,
+            minimumHoldDuration: minimumHoldDuration,
+            resumeTemperature: resumeTemperature,
+            now: now()
+        )
+        if !chargeControlReady {
+            // CoolCharge only watches, so it has no plan to show.
+            forecast.future = []
+            forecast.arrival = nil
+        }
+        return forecast
+    }
+
+    /// The level that plugging in would charge to now.
+    var plugInTarget: Int {
+        guard deskModeEnabled, let reading else { return targetPercentage }
+        var connected = reading
+        connected.isConnected = true
+        return planner.plan(reading: connected, now: now()).effectiveTarget
+    }
+
+    /// The level automatic mode aims for now: the full target, or the desk-mode resting level.
+    var automaticTarget: Int {
+        plan?.effectiveTarget ?? targetPercentage
     }
 
     private var policy: ChargePolicy {
         ChargePolicy(
-            targetPercentage: targetPercentage,
+            targetPercentage: automaticTarget,
             temperatureLimit: temperatureLimit,
             resumeTemperatureDelta: resumeTemperatureDelta,
             minimumHoldDuration: minimumHoldDuration,
@@ -428,18 +500,98 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func applyAutomaticPolicy(to reading: BatteryReading) async {
+    private func applyAutomaticPolicy(to reading: BatteryReading, isNewSample: Bool) async {
         let previousMode = mode
-        let decision = policy.evaluate(reading: reading, mode: mode)
-        guard decision != PolicyDecision(mode: mode, command: .none) else { return }
-        if decision.command == .none {
-            mode = decision.mode
-            return
-        }
+        let decision = policy.evaluate(reading: reading, mode: mode, now: now(), isNewSample: isNewSample)
         await execute(
             decision,
-            successMessage: automaticMessage(for: decision, from: previousMode, reading: reading)
+            successMessage: decision.command == .none
+                ? message
+                : automaticMessage(for: decision, from: previousMode, reading: reading)
         )
+    }
+
+    private func isFresh(_ reading: BatteryReading) -> Bool {
+        guard let sampleDate = reading.sampleDate else { return false }
+        return abs(now().timeIntervalSince(sampleDate)) <= Self.maximumSampleAge
+    }
+
+    /// The one place that maps a mode to the limit `batt` must enforce.
+    private func requiredLimit(for mode: ControlMode) -> Int {
+        if isAsleep, let reading {
+            return policy.unattendedLimit(reading: reading, mode: mode, target: automaticTarget, step: ChargePolicy.unattendedStep(nativeControl: usesNativeControl))
+        }
+        switch mode {
+        case .automatic: return automaticTarget
+        case .thermalHold(_, let level, _), .manualHold(let level), .override(let level): return level
+        }
+    }
+
+    /// Charging continues while the Mac sleeps, but nobody watches the temperature.
+    /// Allow only a small step; background wakes check the heat and allow the next one.
+    func prepareForSleep() {
+        isAsleep = true
+        applyLimitNow(requiredLimit(for: mode))
+        schedulePollingTimer()
+    }
+
+    func finishSleep() {
+        isAsleep = false
+        refresh()
+    }
+
+    /// `batt` keeps the last limit after the app closes, so never leave a cooling hold behind.
+    func restoreTargetBeforeQuit() {
+        applyLimitNow(targetPercentage)
+    }
+
+    /// Blocks briefly, because sleep and quit do not wait for async work.
+    private func applyLimitNow(_ level: Int) {
+        guard isControlAllowed, didSynchronizeBackend else { return }
+        guard lastRequestedLimit != level || isCommandPending else { return }
+        do {
+            try batt.setLimitBlocking(level)
+            lastRequestedLimit = level
+        } catch {
+            lastRequestedLimit = nil
+            message = error.localizedDescription
+            problem = message
+        }
+    }
+
+    private func loadHistory() {
+        Task { @MainActor [weak self, historyStore] in
+            guard let saved = try? await historyStore.load(), let self else { return }
+            historySamples = saved + historySamples
+            summarizeHistory()
+        }
+    }
+
+    private func recordHistory(_ reading: BatteryReading) {
+        let now = self.now()
+        // On battery only a rough record is useful, so write less often.
+        if !reading.isConnected, let last = historySamples.last, !last.isConnected,
+           (0..<300).contains(now.timeIntervalSince(last.date)) { return }
+        var isPaused = false
+        if case .thermalHold = mode { isPaused = true }
+        let sample = HistorySample(
+            date: reading.sampleDate ?? now,
+            percentage: reading.percentage,
+            temperature: reading.temperatureCelsius,
+            isConnected: reading.isConnected,
+            isCharging: reading.isCharging,
+            limit: temperatureLimit,
+            isPaused: isPaused
+        )
+        historySamples.append(sample)
+        summarizeHistory()
+        Task { [historyStore] in try? await historyStore.append(sample) }
+    }
+
+    private func summarizeHistory() {
+        let start = now().addingTimeInterval(-Self.historyDays * 86_400)
+        historySamples.removeAll { $0.date < start }
+        historySummary = HistorySummary.make(from: historySamples, since: start)
     }
 
     private func automaticMessage(
@@ -470,26 +622,32 @@ final class AppModel: ObservableObject {
     @discardableResult
     private func execute(_ decision: PolicyDecision, successMessage: String) async -> Bool {
         do {
-            switch decision.command {
-            case .none:
-                break
-            case .hold(let level), .charge(let level):
-                if lastRequestedLimit != level {
-                    guard !isCommandPending else { return false }
-                    isCommandPending = true
-                    defer { isCommandPending = false }
-                    try await batt.setLimit(level)
-                    lastRequestedLimit = level
-                }
+            var didSendCommand = false
+            let level = requiredLimit(for: decision.mode)
+            if lastRequestedLimit != level {
+                guard !isCommandPending else { return false }
+                isCommandPending = true
+                defer { isCommandPending = false }
+                try await batt.setLimit(level)
+                lastRequestedLimit = level
+                didSendCommand = true
             }
             mode = decision.mode
             message = successMessage
-            if decision.command != .none {
+            if problem != nil { problem = nil }
+            // Sleep can start while a command runs. The last word must be the limit for the new state.
+            let latest = requiredLimit(for: mode)
+            if didSendCommand, latest != level {
+                lastRequestedLimit = nil
+                applyLimitNow(latest)
+            }
+            if didSendCommand {
                 refresh()
             }
             return true
         } catch {
             message = error.localizedDescription
+            problem = message
             return false
         }
     }

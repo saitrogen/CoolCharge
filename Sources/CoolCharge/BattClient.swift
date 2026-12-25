@@ -1,3 +1,4 @@
+import CoolChargeCore
 import Foundation
 
 enum BattClientError: LocalizedError {
@@ -14,7 +15,19 @@ enum BattClientError: LocalizedError {
     }
 }
 
-struct BattClient: Sendable {
+/// The charge-control commands the app needs. Tests use a simulated backend.
+protocol ChargeBackend: Sendable {
+    var executableURL: URL? { get }
+    func setLimit(_ percentage: Int) async throws
+    func setLimitBlocking(_ percentage: Int) throws
+    func readStatus() async throws -> BattStatus
+}
+
+extension ChargeBackend {
+    var isAvailable: Bool { executableURL != nil }
+}
+
+struct BattClient: ChargeBackend {
     private let candidates = [
         "/opt/homebrew/bin/batt",
         "/usr/local/bin/batt"
@@ -26,47 +39,37 @@ struct BattClient: Sendable {
             .map { URL(fileURLWithPath: $0) }
     }
 
-    var isAvailable: Bool { executableURL != nil }
-
-    func isReady() async -> Bool {
-        guard isAvailable else { return false }
-        return (try? await status()) != nil
-    }
-
     func setLimit(_ percentage: Int) async throws {
         try await run(["limit", String(percentage)])
+    }
+
+    /// Blocks the caller for at most about 3 seconds. Use it only in sleep and
+    /// quit handlers.
+    func setLimitBlocking(_ percentage: Int) throws {
+        guard let executableURL else { throw BattClientError.unavailable }
+        try Self.output(of: CommandRunner.runBlocking(executableURL, arguments: ["limit", String(percentage)]))
     }
 
     func status() async throws -> String {
         try await run(["status"])
     }
 
+    func readStatus() async throws -> BattStatus {
+        BattStatus.parse(try await status())
+    }
+
     @discardableResult
     private func run(_ arguments: [String]) async throws -> String {
         guard let executableURL else { throw BattClientError.unavailable }
+        return try Self.output(of: await CommandRunner.run(executableURL, arguments: arguments))
+    }
 
-        return try await Task.detached(priority: .utility) {
-            let process = Process()
-            let output = Pipe()
-            let errors = Pipe()
-            process.executableURL = executableURL
-            process.arguments = arguments
-            process.standardOutput = output
-            process.standardError = errors
-
-            try process.run()
-            process.waitUntilExit()
-
-            let outputData = output.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-            let standardOutput = String(decoding: outputData, as: UTF8.self)
-            let standardError = String(decoding: errorData, as: UTF8.self)
-
-            guard process.terminationStatus == 0 else {
-                let message = standardError.isEmpty ? standardOutput : standardError
-                throw BattClientError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            return standardOutput
-        }.value
+    @discardableResult
+    private static func output(of result: CommandResult) throws -> String {
+        guard result.exitStatus == 0 else {
+            let message = result.errorText.isEmpty ? result.outputText : result.errorText
+            throw BattClientError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return result.outputText
     }
 }

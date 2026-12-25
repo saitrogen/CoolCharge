@@ -131,7 +131,7 @@ struct PanelView: View {
         let length = minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
         return HStack(spacing: 5) {
             Text(title).fontWeight(.semibold)
-            Text("about \(length)").foregroundStyle(theme.quietInk)
+            Text("~\(length)").accessibilityLabel("about \(length)").foregroundStyle(theme.quietInk)
         }
     }
 
@@ -249,7 +249,7 @@ struct PanelText {
             detail = "No cooling breaks, ends at \(target)%"
         case .boostDone(let target):
             title = "Ready to go"
-            detail = "Charged to \(target)%, the adapter runs the Mac"
+            detail = target == 100 ? "Fully charged" : "Charged to \(target)%"
         case .waiting:
             title = "Plugged in"
             detail = "Charging has not started yet"

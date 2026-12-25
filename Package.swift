@@ -16,6 +16,10 @@ let package = Package(
         .testTarget(
             name: "CoolChargeCoreTests",
             dependencies: ["CoolChargeCore"]
+        ),
+        .testTarget(
+            name: "CoolChargeTests",
+            dependencies: ["CoolCharge", "CoolChargeCore"]
         )
     ]
 )

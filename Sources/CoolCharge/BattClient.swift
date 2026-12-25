@@ -15,7 +15,19 @@ enum BattClientError: LocalizedError {
     }
 }
 
-struct BattClient: Sendable {
+/// The charge-control commands the app needs. Tests use a simulated backend.
+protocol ChargeBackend: Sendable {
+    var executableURL: URL? { get }
+    func setLimit(_ percentage: Int) async throws
+    func setLimitBlocking(_ percentage: Int) throws
+    func readStatus() async throws -> BattStatus
+}
+
+extension ChargeBackend {
+    var isAvailable: Bool { executableURL != nil }
+}
+
+struct BattClient: ChargeBackend {
     private let candidates = [
         "/opt/homebrew/bin/batt",
         "/usr/local/bin/batt"
@@ -25,13 +37,6 @@ struct BattClient: Sendable {
         candidates
             .first(where: FileManager.default.isExecutableFile(atPath:))
             .map { URL(fileURLWithPath: $0) }
-    }
-
-    var isAvailable: Bool { executableURL != nil }
-
-    func isReady() async -> Bool {
-        guard isAvailable else { return false }
-        return (try? await status()) != nil
     }
 
     func setLimit(_ percentage: Int) async throws {

@@ -5,10 +5,11 @@ import SwiftUI
 @main
 struct CoolChargeApp: App {
     @StateObject private var model = AppModel()
+    @StateObject private var updates = UpdateController()
 
     var body: some Scene {
         MenuBarExtra {
-            CoolChargeView(model: model)
+            CoolChargeView(model: model, updates: updates)
         } label: {
             HStack(spacing: 4) {
                 MenuBarBatteryIcon(
@@ -25,8 +26,11 @@ struct CoolChargeApp: App {
     }
 }
 
-private struct CoolChargeView: View {
+struct CoolChargeView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updates: UpdateController
+    @State private var loginEnabled = LoginItem.isEnabled
+    @State private var loginMessage: String?
     @AppStorage("hasCompletedWelcome") private var hasCompletedWelcome = false
     @State private var showingSetup = false
     @State private var copiedSetupCommand = false
@@ -52,8 +56,15 @@ private struct CoolChargeView: View {
                             stateBanner
                             controls
                             statusCard
-                            telemetryCard
+                            planSettings
+                            HistoryCard(
+                                samples: model.historySamples,
+                                summary: model.historySummary,
+                                temperatureLimit: model.temperatureLimit
+                            )
                             settings
+                            appSettings
+                            telemetryCard
                         }
                     }
                     .padding(16)
@@ -315,7 +326,7 @@ private struct CoolChargeView: View {
     private func batteryStateLabel(for reading: BatteryReading) -> String {
         if reading.isCharging { return "Charging" }
         if model.isHolding { return "Held" }
-        if reading.isConnected && reading.percentage >= model.targetPercentage { return "Target held" }
+        if reading.isConnected && reading.percentage >= model.automaticTarget { return "Target held" }
         if reading.isConnected { return "Not charging" }
         return "Battery"
     }
@@ -396,7 +407,7 @@ private struct CoolChargeView: View {
     private var activeTarget: Int {
         switch model.mode {
         case .override(let target): target
-        case .automatic, .thermalHold, .manualHold: model.targetPercentage
+        case .automatic, .thermalHold, .manualHold: model.automaticTarget
         }
     }
 
@@ -470,6 +481,148 @@ private struct CoolChargeView: View {
                 }
             }
         }
+    }
+
+    private var planSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Charge Plan")
+                .font(.subheadline.weight(.semibold))
+
+            GroupBox {
+                VStack(spacing: 0) {
+                    settingRow(
+                        icon: "desktopcomputer",
+                        title: "Desk mode",
+                        subtitle: "Rest lower while plugged in for long periods"
+                    ) {
+                        Toggle("Desk mode", isOn: $model.deskModeEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    .onChange(of: model.deskModeEnabled) { _ in model.planChanged() }
+
+                    if model.deskModeEnabled {
+                        Divider().padding(.leading, 35)
+                        settingRow(icon: "battery.50percent", title: "Rest level", subtitle: "Never drains the battery to get there") {
+                            HStack(spacing: 7) {
+                                Text("\(model.restLevel)%")
+                                    .font(.headline.monospacedDigit())
+                                Stepper("Rest level", value: $model.restLevel, in: 40...75, step: 5)
+                                    .labelsHidden()
+                                    .fixedSize()
+                            }
+                        }
+                        .onChange(of: model.restLevel) { _ in model.planChanged() }
+
+                        Divider().padding(.leading, 35)
+                        settingRow(icon: "clock", title: "Ready by", subtitle: readyBySubtitle) {
+                            HStack(spacing: 7) {
+                                if model.readyByEnabled {
+                                    DatePicker("Ready by", selection: readyByTime, displayedComponents: .hourAndMinute)
+                                        .labelsHidden()
+                                        .fixedSize()
+                                }
+                                Toggle("Ready by", isOn: $model.readyByEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+                        }
+                        .onChange(of: model.readyByEnabled) { _ in model.planChanged() }
+                        .onChange(of: model.readyByMinuteOfDay) { _ in model.planChanged() }
+                    }
+                }
+            }
+        }
+    }
+
+    private var readyBySubtitle: String {
+        guard model.readyByEnabled else { return "Reach \(model.targetPercentage)% at a set time" }
+        guard let plan = model.plan else { return "Reach \(model.targetPercentage)% every day" }
+        switch plan.phase {
+        case .resting:
+            guard let start = plan.chargeStart else { return "Reach \(model.targetPercentage)% every day" }
+            return "Charging starts at \(start.formatted(date: .omitted, time: .shortened))"
+        case .preparing: return "Charging to \(model.targetPercentage)% now"
+        case .ready: return "Ready window is open"
+        case .standard: return "Reach \(model.targetPercentage)% every day"
+        }
+    }
+
+    private var readyByTime: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(
+                    bySettingHour: model.readyByMinuteOfDay / 60,
+                    minute: model.readyByMinuteOfDay % 60,
+                    second: 0,
+                    of: Date()
+                ) ?? Date()
+            },
+            set: { date in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                model.readyByMinuteOfDay = (parts.hour ?? 9) * 60 + (parts.minute ?? 0)
+            }
+        )
+    }
+
+    private var appSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("App")
+                .font(.subheadline.weight(.semibold))
+
+            GroupBox {
+                VStack(spacing: 0) {
+                    settingRow(
+                        icon: "power",
+                        title: "Start at login",
+                        subtitle: loginMessage ?? "Heat protection works only while the app is open"
+                    ) {
+                        Toggle("Start at login", isOn: Binding(get: { loginEnabled }, set: setLogin))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+
+                    Divider().padding(.leading, 35)
+
+                    settingRow(
+                        icon: "arrow.down.circle",
+                        title: "Check for updates automatically",
+                        subtitle: "Asks GitHub only. You approve each install"
+                    ) {
+                        Toggle("Check for updates automatically", isOn: Binding(
+                            get: { updates.automaticallyChecks },
+                            set: { updates.automaticallyChecks = $0 }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button("Check Now") { updates.checkForUpdates() }
+                            .controlSize(.small)
+                            .disabled(!updates.canCheckForUpdates)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+        .onAppear { loginEnabled = LoginItem.isEnabled }
+    }
+
+    private func setLogin(_ enabled: Bool) {
+        do {
+            try LoginItem.setEnabled(enabled)
+            loginMessage = LoginItem.requiresApproval ? "Allow CoolCharge in System Settings, Login Items" : nil
+        } catch {
+            loginMessage = error.localizedDescription
+        }
+        loginEnabled = LoginItem.isEnabled
     }
 
     private var settings: some View {
@@ -663,7 +816,7 @@ private struct CoolChargeView: View {
         if model.mode.isThermalHold {
             return String(format: "Resume ≤ %.0f°C", model.resumeTemperature)
         }
-        return "Heat-aware · \(model.targetPercentage)%"
+        return "Heat-aware · \(model.automaticTarget)%"
     }
 
     private func modeButton(

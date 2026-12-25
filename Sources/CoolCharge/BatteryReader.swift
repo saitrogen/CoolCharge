@@ -13,7 +13,11 @@ enum BatteryReaderError: LocalizedError {
     }
 }
 
-struct BatteryReader: Sendable {
+protocol TelemetrySource: Sendable {
+    func read() async throws -> BatteryReading
+}
+
+struct BatteryReader: TelemetrySource {
     func read() async throws -> BatteryReading {
         let result = try await CommandRunner.run(
             URL(fileURLWithPath: "/usr/sbin/ioreg"),

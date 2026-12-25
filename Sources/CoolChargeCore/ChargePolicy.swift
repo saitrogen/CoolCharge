@@ -14,6 +14,7 @@ public struct BatteryReading: Equatable, Sendable {
     public var currentCapacityMilliampHours: Int
     public var fullCapacityMilliampHours: Int
     public var designCapacityMilliampHours: Int
+    public var sampleDate: Date?
 
     public init(
         percentage: Int,
@@ -28,7 +29,8 @@ public struct BatteryReading: Equatable, Sendable {
         systemLoadWatts: Double = 0,
         currentCapacityMilliampHours: Int = 0,
         fullCapacityMilliampHours: Int = 0,
-        designCapacityMilliampHours: Int = 0
+        designCapacityMilliampHours: Int = 0,
+        sampleDate: Date? = nil
     ) {
         self.percentage = percentage
         self.temperatureCelsius = temperatureCelsius
@@ -43,6 +45,7 @@ public struct BatteryReading: Equatable, Sendable {
         self.currentCapacityMilliampHours = currentCapacityMilliampHours
         self.fullCapacityMilliampHours = fullCapacityMilliampHours
         self.designCapacityMilliampHours = designCapacityMilliampHours
+        self.sampleDate = sampleDate
     }
 
     public var batteryPowerWatts: Double {

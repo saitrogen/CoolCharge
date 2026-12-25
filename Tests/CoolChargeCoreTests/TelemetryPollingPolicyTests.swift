@@ -10,7 +10,7 @@ struct TelemetryPollingPolicyTests {
         cycleCount: 10
     )
 
-    @Test func visibleMenuUsesTwoSecondCadence() {
+    @Test func visibleMenuUsesFiveSecondCadence() {
         let reading = BatteryReading(
             percentage: 60,
             temperatureCelsius: 34.5,
@@ -23,10 +23,10 @@ struct TelemetryPollingPolicyTests {
             menuPresented: true,
             reading: reading,
             temperatureLimit: 35
-        ) == 2)
+        ) == 5)
     }
 
-    @Test func connectedBatteryNearOrAboveLimitUsesFiveSecondCadence() {
+    @Test func connectedBatteryNearOrAboveLimitUsesTwentySecondCadence() {
         let nearLimit = BatteryReading(
             percentage: 60,
             temperatureCelsius: 33,
@@ -46,23 +46,23 @@ struct TelemetryPollingPolicyTests {
             menuPresented: false,
             reading: nearLimit,
             temperatureLimit: 35
-        ) == 5)
+        ) == 20)
         #expect(TelemetryPollingPolicy.interval(
             menuPresented: false,
             reading: aboveLimit,
             temperatureLimit: 35
-        ) == 5)
+        ) == 20)
     }
 
-    @Test func ordinaryConnectedBackgroundUsesFifteenSecondCadence() {
+    @Test func ordinaryConnectedBackgroundUsesSixtySecondCadence() {
         #expect(TelemetryPollingPolicy.interval(
             menuPresented: false,
             reading: ordinaryReading,
             temperatureLimit: 35
-        ) == 15)
+        ) == 60)
     }
 
-    @Test func disconnectedBackgroundUsesFifteenSecondCadence() {
+    @Test func disconnectedBackgroundUsesSixtySecondCadence() {
         let reading = BatteryReading(
             percentage: 60,
             temperatureCelsius: 34.5,
@@ -75,6 +75,6 @@ struct TelemetryPollingPolicyTests {
             menuPresented: false,
             reading: reading,
             temperatureLimit: 35
-        ) == 15)
+        ) == 60)
     }
 }

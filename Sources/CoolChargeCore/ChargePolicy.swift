@@ -14,6 +14,8 @@ public struct BatteryReading: Equatable, Sendable {
     public var currentCapacityMilliampHours: Int
     public var fullCapacityMilliampHours: Int
     public var designCapacityMilliampHours: Int
+    /// When macOS took this telemetry sample, if known.
+    public var sampleDate: Date?
 
     public init(
         percentage: Int,
@@ -28,7 +30,8 @@ public struct BatteryReading: Equatable, Sendable {
         systemLoadWatts: Double = 0,
         currentCapacityMilliampHours: Int = 0,
         fullCapacityMilliampHours: Int = 0,
-        designCapacityMilliampHours: Int = 0
+        designCapacityMilliampHours: Int = 0,
+        sampleDate: Date? = nil
     ) {
         self.percentage = percentage
         self.temperatureCelsius = temperatureCelsius
@@ -43,6 +46,7 @@ public struct BatteryReading: Equatable, Sendable {
         self.currentCapacityMilliampHours = currentCapacityMilliampHours
         self.fullCapacityMilliampHours = fullCapacityMilliampHours
         self.designCapacityMilliampHours = designCapacityMilliampHours
+        self.sampleDate = sampleDate
     }
 
     public var batteryPowerWatts: Double {
@@ -80,6 +84,9 @@ public struct PolicyDecision: Equatable, Sendable {
 }
 
 public struct ChargePolicy: Sendable {
+    /// The lowest limit the `batt` backend accepts.
+    public static let minimumLimit = 13
+
     public var targetPercentage: Int
     public var temperatureLimit: Double
     public var resumeTemperatureDelta: Double
@@ -107,7 +114,8 @@ public struct ChargePolicy: Sendable {
     public func evaluate(
         reading: BatteryReading,
         mode: ControlMode,
-        now: Date = Date()
+        now: Date = Date(),
+        isNewSample: Bool = true
     ) -> PolicyDecision {
         guard reading.isConnected else {
             return PolicyDecision(mode: .automatic, command: .charge(to: targetPercentage))
@@ -125,10 +133,11 @@ public struct ChargePolicy: Sendable {
 
         case .thermalHold(let since, let heldAt, let coolReadings):
             let heldLongEnough = now.timeIntervalSince(since) >= minimumHoldDuration
-            let updatedCoolReadings = reading.temperatureCelsius <= resumeTemperature
-                ? min(requiredCoolReadings, coolReadings + 1)
-                : 0
-            if heldLongEnough && updatedCoolReadings >= requiredCoolReadings {
+            let isCool = reading.temperatureCelsius <= resumeTemperature
+            let updatedCoolReadings = !isNewSample
+                ? coolReadings
+                : isCool ? min(requiredCoolReadings, coolReadings + 1) : 0
+            if heldLongEnough && isCool && updatedCoolReadings >= requiredCoolReadings {
                 return PolicyDecision(mode: .automatic, command: .charge(to: targetPercentage))
             }
             return PolicyDecision(
@@ -165,6 +174,23 @@ public struct ChargePolicy: Sendable {
         return PolicyDecision(mode: .override(target: safeTarget), command: .charge(to: safeTarget))
     }
 
+    /// The limit to leave in place just before and during sleep, when temperature cannot be watched.
+    public func unattendedLimit(reading: BatteryReading, mode: ControlMode, target: Int) -> Int {
+        switch mode {
+        case .thermalHold(_, let heldAt, _), .manualHold(let heldAt):
+            return clamped(heldAt)
+        case .override(let overrideTarget):
+            return clamped(overrideTarget)
+        case .automatic:
+            guard reading.isConnected, reading.percentage < target else { return clamped(target) }
+            if reading.temperatureCelsius >= temperatureLimit {
+                return clamped(reading.percentage)
+            }
+            // +3 is the smallest limit at which `batt` (lower limit = upper - 2) still starts charging.
+            return clamped(min(target, reading.percentage + 3))
+        }
+    }
+
     private func automaticDecision(for reading: BatteryReading, now: Date) -> PolicyDecision {
         if reading.temperatureCelsius >= temperatureLimit && reading.percentage < targetPercentage {
             let level = clamped(reading.percentage)
@@ -177,6 +203,6 @@ public struct ChargePolicy: Sendable {
     }
 
     private func clamped(_ value: Int) -> Int {
-        min(100, max(10, value))
+        min(100, max(Self.minimumLimit, value))
     }
 }

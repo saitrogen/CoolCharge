@@ -470,6 +470,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     private func execute(_ decision: PolicyDecision, successMessage: String) async -> Bool {
         do {
+            var didSendCommand = false
             switch decision.command {
             case .none:
                 break
@@ -480,11 +481,12 @@ final class AppModel: ObservableObject {
                     defer { isCommandPending = false }
                     try await batt.setLimit(level)
                     lastRequestedLimit = level
+                    didSendCommand = true
                 }
             }
             mode = decision.mode
             message = successMessage
-            if decision.command != .none {
+            if didSendCommand {
                 refresh()
             }
             return true

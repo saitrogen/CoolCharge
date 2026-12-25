@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.ps
 import ServiceManagement
 
 /// Reports system sleep and wake. The handlers run synchronously on the main
@@ -7,6 +8,10 @@ import ServiceManagement
 final class SystemEvents: NSObject {
     var onWillSleep: (() -> Void)?
     var onDidWake: (() -> Void)?
+    /// The charger was connected or disconnected.
+    var onPowerSourceChange: (() -> Void)?
+    private var powerSource: CFRunLoopSource?
+    private var lastPowerSource: String?
 
     private var center: NotificationCenter { NSWorkspace.shared.notificationCenter }
 
@@ -16,10 +21,33 @@ final class SystemEvents: NSObject {
         // poster continues. They are also removed when this object is freed.
         center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        lastPowerSource = Self.providingSource()
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        powerSource = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let events = Unmanaged<SystemEvents>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { events.powerSourcesChanged() }
+        }, context)?.takeRetainedValue()
+        if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode) }
     }
 
     func stop() {
         center.removeObserver(self)
+        if let powerSource { CFRunLoopSourceInvalidate(powerSource) }
+        powerSource = nil
+    }
+
+    /// macOS also reports each percent of change, which is not interesting here.
+    private func powerSourcesChanged() {
+        let source = Self.providingSource()
+        guard source != lastPowerSource else { return }
+        lastPowerSource = source
+        onPowerSourceChange?()
+    }
+
+    private static func providingSource() -> String? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
+        return IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
     }
 
     @objc private func willSleep() {

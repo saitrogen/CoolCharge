@@ -65,6 +65,9 @@ public enum ControlMode: Equatable, Sendable {
     case thermalHold(since: Date, heldAt: Int, coolReadings: Int)
     case manualHold(heldAt: Int)
     case override(target: Int)
+    /// An override above the normal target has finished. The level is kept until the user
+    /// leaves, because a lower limit could drain the charge they just asked for.
+    case overrideDone(target: Int, since: Date)
 }
 
 public enum PolicyCommand: Equatable, Sendable {
@@ -86,6 +89,8 @@ public struct PolicyDecision: Equatable, Sendable {
 public struct ChargePolicy: Sendable {
     /// The lowest limit the `batt` backend accepts.
     public static let minimumLimit = 13
+    /// A full battery ages faster, so it is not kept full longer than this.
+    public static let keepAfterOverride: TimeInterval = 3 * 3_600
 
     public var targetPercentage: Int
     public var temperatureLimit: Double
@@ -124,6 +129,16 @@ public struct ChargePolicy: Sendable {
         switch mode {
         case .override(let target):
             if reading.percentage >= target {
+                if target > targetPercentage {
+                    return PolicyDecision(mode: .overrideDone(target: target, since: now), command: .charge(to: target))
+                }
+                return PolicyDecision(mode: .automatic, command: .charge(to: targetPercentage))
+            }
+            return PolicyDecision(mode: mode, command: .none)
+
+        case .overrideDone(_, let start):
+            let since = min(start, now)
+            if now.timeIntervalSince(since) >= Self.keepAfterOverride {
                 return PolicyDecision(mode: .automatic, command: .charge(to: targetPercentage))
             }
             return PolicyDecision(mode: mode, command: .none)
@@ -187,7 +202,7 @@ public struct ChargePolicy: Sendable {
         switch mode {
         case .thermalHold(_, let heldAt, _), .manualHold(let heldAt):
             return clamped(heldAt)
-        case .override(let overrideTarget):
+        case .override(let overrideTarget), .overrideDone(let overrideTarget, _):
             return clamped(overrideTarget)
         case .automatic:
             // Also when unplugged: the charger can be connected while the Mac sleeps.

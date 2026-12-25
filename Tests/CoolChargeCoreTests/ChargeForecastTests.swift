@@ -43,6 +43,25 @@ struct ChargeForecastTests {
         #expect(make(percentage: 90, plan: plan).state == .atTarget)
     }
 
+    @Test func aRushSlowsDownNearFull() {
+        #expect(ChargeForecast.rushDuration(from: 50, to: 80, percentPerHour: 60) == 1_800)
+        #expect(ChargeForecast.rushDuration(from: 50, to: 100, percentPerHour: 60) == 1_800 + 2_400)
+        #expect(ChargeForecast.rushDuration(from: 90, to: 100, percentPerHour: 60) == 1_200)
+        #expect(ChargeForecast.rushDuration(from: 90, to: 80, percentPerHour: nil) == 0)
+        let forecast = make(percentage: 50, isCharging: true, mode: .override(target: 100))
+        #expect(forecast.state == .boosting(to: 100))
+        #expect(forecast.future.map(\.percentage) == [50, 80, 100, 100])
+        #expect(forecast.arrival?.date == now + 4_200)
+    }
+
+    @Test func connectedTimeCountsBackToTheLastUnplug() {
+        var samples = (0..<5).map { sample(Double($0 - 5) * 3_600, 80) }
+        #expect(HistorySample.connectedDuration(samples, now: now) == 5 * 3_600)
+        samples[2].isConnected = false
+        #expect(HistorySample.connectedDuration(samples, now: now) == 2 * 3_600)
+        #expect(HistorySample.connectedDuration([], now: now) == 0)
+    }
+
     @Test func restingShowsTheWholeWayToTheDeadline() {
         let plan = ChargePlan(
             effectiveTarget: 60, phase: .resting, chargeStart: now + 36_000, deadline: now + 40_000

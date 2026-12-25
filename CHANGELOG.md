@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+- **Four modes, always visible.** Automatic, Adapter only, Desk and Rush are on the panel instead of in menus.
+- **Rush** charges to 80% or 100% without cooling breaks and shows about how long it takes. Apple's own heat protection stays on.
+- **A full Rush stays full** until you unplug, for up to 3 hours. Before, the Mac could use the extra charge while still plugged in.
+- **Choose before you plug in.** Rush or Adapter only can be selected on battery and starts with the charger, within 12 hours.
+- **A line that adapts.** It offers Rush when you may leave soon, and Desk after 6 hours on the charger.
+- CoolCharge now reacts at once when you connect or disconnect the charger.
+- A plug that is loose for a moment does not cancel Rush.
+
 ## 1.0.0
 
 - **New panel.** One small screen shows what the battery did, what happens next, and when it will be ready. Orange marks are cooling breaks. Point at the line for details.

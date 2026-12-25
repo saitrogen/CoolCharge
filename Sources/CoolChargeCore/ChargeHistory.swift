@@ -124,6 +124,9 @@ public struct HistorySummary: Equatable, Sendable {
     /// (neither charging nor cooling, or already at 100%) is left out. Nil until
     /// there are at least 15 counted minutes and 5% gained.
     public var percentPerHour: Double?
+    /// Speed while really charging, without pauses and below 80%, where charging is fast.
+    /// Nil until there are at least 5 counted minutes and 5% gained.
+    public var chargingPercentPerHour: Double?
 
     public static func make(from samples: [HistorySample], since: Date) -> HistorySummary {
         let ordered = samples.filter { $0.date >= since }.sorted { $0.date < $1.date }
@@ -133,6 +136,8 @@ public struct HistorySummary: Equatable, Sendable {
         var pauses = 0
         var progressTime: TimeInterval = 0
         var gained = 0
+        var fastTime: TimeInterval = 0
+        var fastGained = 0
 
         for (earlier, later) in zip(ordered, ordered.dropFirst()) {
             if !earlier.isPaused && later.isPaused { pauses += 1 }
@@ -144,6 +149,10 @@ public struct HistorySummary: Equatable, Sendable {
                 charging += gap
                 temperatureSeconds += earlier.temperature * gap
                 if earlier.temperature >= earlier.limit { hot += gap }
+                if later.isConnected && later.percentage <= 80 {
+                    fastTime += gap
+                    fastGained += later.percentage - earlier.percentage
+                }
             }
             if earlier.isConnected && later.isConnected
                 && (earlier.isCharging || earlier.isPaused)
@@ -162,8 +171,26 @@ public struct HistorySummary: Equatable, Sendable {
             pauseCount: pauses,
             percentPerHour: progressTime >= 900 && gained >= 5
                 ? Double(gained) / (progressTime / 3_600)
+                : nil,
+            chargingPercentPerHour: fastTime >= 300 && fastGained >= 5
+                ? Double(fastGained) / (fastTime / 3_600)
                 : nil
         )
+    }
+}
+
+extension HistorySample {
+    /// How long the charger has been connected without a break, as far as recorded.
+    public static func connectedDuration(_ samples: [HistorySample], now: Date) -> TimeInterval {
+        var start: HistorySample?
+        for sample in samples.sorted(by: { $0.date > $1.date }) {
+            guard sample.isConnected else { break }
+            // After a long silence, a different level means the charger may have been away.
+            if let later = start, later.date.timeIntervalSince(sample.date) > ChargeForecast.maximumGap,
+               abs(later.percentage - sample.percentage) > 2 { break }
+            start = sample
+        }
+        return start.map { max(0, now.timeIntervalSince($0.date)) } ?? 0
     }
 }
 

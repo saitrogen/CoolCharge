@@ -16,7 +16,7 @@ struct PanelView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
                 ForecastChart(forecast: forecast, theme: theme)
-                    .frame(height: 158)
+                    .frame(height: 146)
                     .padding(.top, 6)
             } else {
                 ProgressView("Reading the battery")
@@ -30,7 +30,19 @@ struct PanelView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
             }
-            actions.padding(16)
+            ModePicker(selection: model.panelMode, theme: theme) { model.select($0) }
+                .disabled(model.reading == nil || !model.chargeControlReady || model.isCommandPending)
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+            HStack(spacing: 6) {
+                situation
+                Spacer(minLength: 0)
+                appMenu
+            }
+            .frame(minHeight: 40)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
         .frame(width: 336)
         .background(theme.background)
@@ -59,68 +71,125 @@ struct PanelView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var actions: some View {
-        HStack(spacing: 8) {
-            mainButton
-                .buttonStyle(PanelButtonStyle(theme: theme, isPrimary: true, isQuiet: isChargingAutomatically))
-
-            Menu {
-                Button("Hold at this level") { model.holdNow() }
-                    .disabled(!canCommand || !isConnected || isManualHold)
-                Button("Charge to 100%") { model.chargeNow(to: 100) }
-                    .disabled(!canCommand || !isConnected)
-                Divider()
-                Button("Battery details…") { showSettings(.battery) }
-                Button("Check for updates…") { updates.checkForUpdates() }
-                    .disabled(!updates.canCheckForUpdates)
-                Divider()
-                Button("Quit CoolCharge") { NSApplication.shared.terminate(nil) }
-            } label: {
-                Image(systemName: "ellipsis")
+    /// The one line that adapts: what is useful to do or know right now.
+    @ViewBuilder
+    private var situation: some View {
+        if model.reading != nil, !model.chargeControlReady, model.backendSetupState != .checking {
+            Button("Finish setup") { showSettings(.setup) }.buttonStyle(ChipStyle(theme: theme, isSelected: true))
+        } else if let reading = model.reading {
+            switch model.panelMode {
+            case .automatic: automaticSituation(reading)
+            case .adapterOnly: note(reading.isConnected ? "Until you unplug or choose another mode" : "The battery will not charge")
+            case .desk: deskOptions
+            case .rush: rushOptions(reading)
             }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(PanelButtonStyle(theme: theme))
-            .fixedSize()
-            .accessibilityLabel("More actions")
-
-            Button { showSettings(.charging) } label: { Image(systemName: "gearshape") }
-                .buttonStyle(PanelButtonStyle(theme: theme))
-                .accessibilityLabel("Settings")
         }
     }
 
     @ViewBuilder
-    private var mainButton: some View {
-        if model.reading != nil, !model.chargeControlReady, model.backendSetupState != .checking {
-            Button("Finish setup") { showSettings(.setup) }
+    private func automaticSituation(_ reading: BatteryReading) -> some View {
+        if let hours = model.deskHintHours {
+            note("Plugged in \(hours) hours. A lower level is easier on the battery.")
+            Button("Use Desk") { model.select(.desk) }.buttonStyle(ChipStyle(theme: theme))
+            Button { model.hideDeskHint() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.quietInk)
+                .accessibilityLabel("Hide this suggestion")
+                .help("Hide this suggestion for two weeks")
+        } else if !reading.isConnected {
+            note("Choose now what happens when you plug in")
+        } else if reading.percentage < 100 {
+            note("Leaving soon?")
+            Button { model.rush(to: 100) } label: { rushLabel("Rush to 100%", target: 100, isConnected: true) }
+                .buttonStyle(ChipStyle(theme: theme))
+                .disabled(model.isCommandPending)
+                .help("Charges without cooling breaks")
+        }
+    }
+
+    @ViewBuilder
+    private func rushOptions(_ reading: BatteryReading) -> some View {
+        if case .overrideDone(let target, _) = model.mode {
+            note("Kept at \(target)% until you unplug, for up to 3 hours")
         } else {
-            switch model.mode {
-            case .override, .manualHold:
-                Button("Back to automatic") { model.resumeAutomatic() }.disabled(!canCommand)
-            case .automatic, .thermalHold:
-                let isFull = (model.reading?.percentage ?? 0) >= model.targetPercentage
-                Button(isFull ? "Charge to 100%" : isChargingAutomatically ? "Skip cooling breaks" : "Charge now") {
-                    model.chargeNow(to: isFull ? 100 : model.targetPercentage)
+            ForEach([80, 100].filter { $0 > reading.percentage }, id: \.self) { target in
+                Button { model.rush(to: target) } label: {
+                    rushLabel("\(target)%", target: target, isConnected: reading.isConnected)
                 }
-                .disabled(!canCommand || !isConnected || model.reading?.percentage == 100)
-                .help(isConnected ? "Charges now, even if the battery is warm" : "Connect the charger first")
+                .buttonStyle(ChipStyle(theme: theme, isSelected: model.rushTarget == target))
+                .disabled(model.isCommandPending)
+                .accessibilityLabel("Rush to \(target) percent")
+                .accessibilityAddTraits(model.rushTarget == target ? .isSelected : [])
             }
         }
     }
 
-    /// Skipping the breaks is allowed, but it must not look like the recommended choice.
-    private var isChargingAutomatically: Bool {
-        model.mode == .automatic && model.reading?.isCharging == true && model.chargeControlReady
+    /// Always an estimate, so the time is never shown to the minute.
+    private func rushLabel(_ title: String, target: Int, isConnected: Bool) -> some View {
+        let duration = model.rushDuration(to: target)
+        let minutes = max(5, Int((duration / 300).rounded(.up)) * 5)
+        let length = minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+        return HStack(spacing: 5) {
+            Text(title).fontWeight(.semibold)
+            Text("~\(length)").accessibilityLabel("about \(length)").foregroundStyle(theme.quietInk)
+        }
     }
 
-    private var isManualHold: Bool {
-        if case .manualHold = model.mode { return true }
-        return false
+    @ViewBuilder
+    private var deskOptions: some View {
+        Menu("Rest at \(model.restLevel)%") {
+            ForEach(Array(stride(from: 40, through: 75, by: 5)), id: \.self) { level in
+                Button("\(level)%") { model.restLevel = level; model.planChanged() }
+            }
+        }
+        .chipMenu(theme)
+        Menu(model.readyByEnabled ? "Ready by \(Self.time(model.readyByMinuteOfDay))" : "Ready by: off") {
+            Button("Off") { model.readyByEnabled = false; model.planChanged() }
+            Divider()
+            ForEach(5..<13, id: \.self) { hour in
+                Button(Self.time(hour * 60)) {
+                    model.readyByMinuteOfDay = hour * 60
+                    model.readyByEnabled = true
+                    model.planChanged()
+                }
+            }
+            Divider()
+            Button("Other time…") { showSettings(.charging) }
+        }
+        .chipMenu(theme)
     }
 
-    private var canCommand: Bool { model.chargeControlReady && !model.isCommandPending }
-    private var isConnected: Bool { model.reading?.isConnected == true }
+    private static func time(_ minuteOfDay: Int) -> String {
+        let start = Calendar.current.startOfDay(for: Date())
+        let date = Calendar.current.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: start) ?? start
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(theme.quietInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var appMenu: some View {
+        Menu {
+            Button("Settings…") { showSettings(.charging) }
+            Button("Battery details…") { showSettings(.battery) }
+            Button("Check for updates…") { updates.checkForUpdates() }
+                .disabled(!updates.canCheckForUpdates)
+            Divider()
+            Button("Quit CoolCharge") { NSApplication.shared.terminate(nil) }
+        } label: {
+            Image(systemName: "gearshape").font(.system(size: 13))
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .foregroundStyle(theme.quietInk)
+        .fixedSize()
+        .accessibilityLabel("Settings and more")
+    }
 
     private func showSettings(_ tab: SettingsTab) {
         SettingsWindow.shared.show(tab, model: model, updates: updates)
@@ -145,7 +214,11 @@ struct PanelText {
         switch forecast.state {
         case .onBattery:
             title = "On battery"
-            detail = Int(forecast.level) < model.plugInTarget
+            detail = model.armedAction == .adapterOnly
+                ? "Adapter only starts when you plug in"
+                : model.armedAction != nil
+                ? "Rush starts when you plug in"
+                : Int(forecast.level) < model.plugInTarget
                 ? "Plug in to charge to \(model.plugInTarget)%"
                 : "No need to plug in now"
         case .charging:
@@ -169,11 +242,14 @@ struct PanelText {
             title = "Charged"
             detail = "The adapter runs the Mac"
         case .onHold:
-            title = "On hold"
-            detail = "Stays here until you unplug or go back"
+            title = "Adapter only"
+            detail = "Battery stays at about \(Int(forecast.level))%"
         case .boosting(let target):
-            title = "Charging now"
-            detail = arrival.map { "\($0), heat rule off" } ?? "To \(target)%, heat rule off"
+            title = "Rushing"
+            detail = "No cooling breaks, ends at \(target)%"
+        case .boostDone(let target):
+            title = "Ready to go"
+            detail = target == 100 ? "Fully charged" : "Charged to \(target)%"
         case .waiting:
             title = "Plugged in"
             detail = "Charging has not started yet"

@@ -15,8 +15,8 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - Compact menu-bar status that communicates charging, cooling hold, adapter-only hold, and override states.
 - Adjustable normal charge target.
 - Thermal pause and resume hysteresis to avoid rapid charge switching.
-- Manual **Use Adapter Only at Current Level** hold at any charge percentage.
-- **Charge Now** and **Top Up** overrides for times when charge is more urgent than the custom temperature rule.
+- Four modes on the panel: **Automatic**, **Adapter only**, **Desk** and **Rush**.
+- **Rush** to 80% or 100% when charge is more urgent than the custom temperature rule. It can be chosen before you connect the charger.
 - **Sleep protection:** a sleeping Mac may charge only a small step until the temperature is checked again.
 - **Desk mode** rests the battery at a lower level, and **Ready by** reaches the full target at a time you choose.
 - **Last 7 Days** shows time charged hot, peak temperature, pauses, and a 24-hour temperature line.
@@ -28,11 +28,11 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - Normal charge target defaults to 80%.
 - At the configured battery temperature, charging pauses at the current percentage while the adapter remains available to power the Mac.
 - Charging pauses at the configured temperature and resumes 2°C lower, only after the hold has lasted at least five minutes and two consecutive cool readings have confirmed the temperature.
-- The custom temperature rule applies at every battery percentage; use **Charge Now** or **Top Up** when charge is more urgent than the custom thermal preference.
-- **Use Adapter Only at Current Level** creates a manual hold at any percentage.
-- **Charge Now** temporarily ignores the custom temperature threshold until the normal target is reached.
-- **Top Up** temporarily ignores the threshold until 100% is reached.
-- Finishing or cancelling an override always restores the normal charge target, even when the battery is already above it.
+- The custom temperature rule applies at every battery percentage; use **Rush** when charge is more urgent than the custom thermal preference.
+- **Adapter only** holds the battery at its current level until you unplug or choose another mode.
+- **Rush** ignores the custom temperature threshold until 80% or 100% is reached, or until you unplug. It also continues, or starts if you chose it on battery, while the Mac sleeps.
+- After a Rush above the normal target, the battery is kept at that level until you unplug, for up to 3 hours.
+- After that, the normal charge target returns, even when the battery is above it.
 - Before sleep, the limit becomes about 3% above the current charge (6% with native macOS 27 control). Short background wakes check the temperature and allow the next step only with a fresh, cool reading. Overnight charging can therefore be slower.
 - **Desk mode** never discharges the battery on purpose. If the charge is between the rest level and the charge target, CoolCharge holds it there. Above the charge target, firmware may use the battery until it reaches the target.
 - **Ready by** starts early enough for the measured charging speed. Heat protection still has priority, so a hot battery can be late. A sleeping Mac charges only during short background wakes, so for the most reliable result keep the Mac awake.

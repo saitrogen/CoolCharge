@@ -9,8 +9,9 @@ public enum ChargeState: Equatable, Sendable {
     case resting(start: Date?, deadline: Date?)
     case atTarget
     case onHold
-    /// Charge now or a full charge; the temperature rule is ignored.
+    /// A rush; the temperature rule is ignored.
     case boosting(to: Int)
+    case boostDone(at: Int)
     /// Connected and below the target, but no charging has started.
     case waiting
 }
@@ -54,6 +55,7 @@ public struct ChargeForecast: Equatable, Sendable {
         plan: ChargePlan,
         fullTarget: Int,
         percentPerHour: Double?,
+        rushPercentPerHour: Double? = nil,
         minimumHoldDuration: TimeInterval,
         resumeTemperature: Double,
         now: Date
@@ -67,7 +69,7 @@ public struct ChargeForecast: Equatable, Sendable {
 
         let isClose = switch state {
         case .charging, .cooling, .boosting: true
-        case .onBattery, .resting, .atTarget, .onHold, .waiting: false
+        case .onBattery, .resting, .atTarget, .onHold, .waiting, .boostDone: false
         }
         let begin = now - (isClose ? closePast : longPast)
         let past = samples.filter { $0.date >= begin && $0.date <= now }
@@ -84,27 +86,43 @@ public struct ChargeForecast: Equatable, Sendable {
         case .cooling(nil):
             reading.temperatureCelsius <= resumeTemperature ? (now + 120, plan.effectiveTarget) : nil
         case .resting(let start?, _): (max(now, start), fullTarget)
-        case .onBattery, .resting, .atTarget, .onHold, .waiting: nil
+        case .onBattery, .resting, .atTarget, .onHold, .waiting, .boostDone: nil
+        }
+        let duration = { (target: Int) -> TimeInterval in
+            if case .boosting = state {
+                return rushDuration(from: reading.percentage, to: target, percentPerHour: rushPercentPerHour)
+            }
+            return (Double(target) - level) / rate * 3_600
         }
 
         if isClose, let route {
-            let finish = route.start + (Double(route.target) - level) / rate * 3_600
+            let finish = route.start + duration(route.target)
             end = min(max(end, finish + 1_200), now + longFuture)
         }
 
         var future: [Point] = []
         var arrival: Point?
         if let route, Double(route.target) > level {
-            let finish = route.start + (Double(route.target) - level) / rate * 3_600
+            let finish = route.start + duration(route.target)
             let reached = Point(date: finish, percentage: Double(route.target))
             arrival = reached
             future = [Point(date: now, percentage: level)]
             if route.start > now { future.append(Point(date: route.start, percentage: level)) }
+            if case .boosting = state, level < 80, route.target > 80 {
+                future.append(Point(date: now + duration(80), percentage: 80))
+            }
             if finish < end {
                 future += [reached, Point(date: end, percentage: reached.percentage)]
             } else {
-                let partial = level + max(0, end.timeIntervalSince(route.start)) / 3_600 * rate
-                future.append(Point(date: end, percentage: min(reached.percentage, partial)))
+                // Cut the line at the edge of the chart, on the way to the first point beyond it.
+                let beyond = future.first { $0.date > end } ?? reached
+                future = future.filter { $0.date <= end }
+                let from = future.last ?? reached
+                let share = end.timeIntervalSince(from.date) / beyond.date.timeIntervalSince(from.date)
+                future.append(Point(
+                    date: end,
+                    percentage: from.percentage + (beyond.percentage - from.percentage) * min(1, max(0, share))
+                ))
             }
         } else if state != .onBattery, state != .waiting {
             future = [Point(date: now, percentage: level), Point(date: end, percentage: level)]
@@ -114,6 +132,15 @@ public struct ChargeForecast: Equatable, Sendable {
             now: now, level: level, state: state, domain: begin...end, past: past,
             pauses: pauses(in: past), future: future, arrival: arrival
         )
+    }
+
+    /// The time a charge takes without cooling pauses. Lithium batteries slow down near full;
+    /// half speed above 80% is an estimate, so always show the result as "about".
+    public static func rushDuration(from level: Int, to target: Int, percentPerHour: Double?) -> TimeInterval {
+        let rate = percentPerHour.flatMap { $0.isFinite ? min(120, max(10, $0)) : nil } ?? 60
+        let fast = max(0, min(80, target) - level)
+        let slow = max(0, target - max(80, level))
+        return ((Double(fast) / rate + Double(slow) / (rate / 2)) * 3_600).rounded()
     }
 
     /// The observed sample closest to `date`, or nil where nothing was recorded.
@@ -169,6 +196,7 @@ public struct ChargeForecast: Equatable, Sendable {
         switch mode {
         case .manualHold: return .onHold
         case .override(let target): return .boosting(to: target)
+        case .overrideDone(let target, _): return .boostDone(at: target)
         case .thermalHold(let since, _, _):
             let until = since + minimumHoldDuration
             return .cooling(until: until > now ? until : nil)

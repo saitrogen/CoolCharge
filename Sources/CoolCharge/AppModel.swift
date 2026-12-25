@@ -3,6 +3,17 @@ import CoolChargeCore
 import Foundation
 import SwiftUI
 
+/// The four choices on the panel.
+enum PanelMode: CaseIterable {
+    case automatic, adapterOnly, desk, rush
+}
+
+/// A choice made on battery. It starts when the charger is connected.
+enum ArmedAction: Equatable {
+    case adapterOnly
+    case rush(to: Int)
+}
+
 enum BackendSetupState: Equatable {
     case checking
     case notInstalled
@@ -16,7 +27,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var mode: ControlMode = .automatic
     @Published private(set) var message = "Reading battery…"
     /// A failure the user should see. Cleared by the next success.
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: String? {
+        didSet { if problem != nil { problemDate = now() } }
+    }
+    private var problemDate = Date.distantPast
     private var isReadingProblem = false
     @Published private(set) var backendAvailable = false
     @Published private(set) var backendSetupState: BackendSetupState = .checking
@@ -45,12 +59,24 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(readyByMinuteOfDay, forKey: Keys.readyByMinute) }
     }
     @Published private(set) var plan: ChargePlan?
+    @Published private(set) var armedAction: ArmedAction?
+    private var armedAt = Date.distantPast
+    /// A rush that ended because the charger was disconnected. A loose plug must not cancel it.
+    private var interruptedRush: (target: Int, date: Date)?
+    @Published private(set) var rushTarget: Int {
+        didSet { defaults.set(rushTarget, forKey: Keys.rushTarget) }
+    }
+    @Published private var deskHintHiddenUntil: Date {
+        didSet { defaults.set(deskHintHiddenUntil, forKey: Keys.deskHintHiddenUntil) }
+    }
     @Published private(set) var backendStatus: BattStatus?
     @Published private(set) var historySamples: [HistorySample] = []
     @Published private(set) var historySummary = HistorySummary.make(from: [], since: .distantPast)
 
     private enum Keys {
         static let deskMode = "deskModeEnabled"
+        static let rushTarget = "rushTarget"
+        static let deskHintHiddenUntil = "deskHintHiddenUntil"
         static let restLevel = "restLevel"
         static let readyByEnabled = "readyByEnabled"
         static let readyByMinute = "readyByMinuteOfDay"
@@ -118,6 +144,8 @@ final class AppModel: ObservableObject {
         temperatureLimit = savedTemperature == 0 ? 35 : savedTemperature
         appleSettingsConfirmed = defaults.bool(forKey: Keys.appleSettingsConfirmed)
         deskModeEnabled = defaults.bool(forKey: Keys.deskMode)
+        rushTarget = defaults.object(forKey: Keys.rushTarget) as? Int ?? 100
+        deskHintHiddenUntil = defaults.object(forKey: Keys.deskHintHiddenUntil) as? Date ?? .distantPast
         let savedRestLevel = defaults.integer(forKey: Keys.restLevel)
         restLevel = savedRestLevel == 0 ? 60 : savedRestLevel
         readyByEnabled = defaults.bool(forKey: Keys.readyByEnabled)
@@ -150,6 +178,8 @@ final class AppModel: ObservableObject {
             return "snowflake"
         case .manualHold:
             return "pause.fill"
+        case .overrideDone:
+            return "powerplug.fill"
         case .override:
             return "bolt.fill"
         case .automatic:
@@ -178,13 +208,6 @@ final class AppModel: ObservableObject {
 
     private var formattedTemperatureLimit: String {
         String(format: "%.0f°C", temperatureLimit)
-    }
-
-    var isHolding: Bool {
-        switch mode {
-        case .thermalHold, .manualHold: true
-        case .automatic, .override: false
-        }
     }
 
     var chargeControlReady: Bool {
@@ -252,6 +275,7 @@ final class AppModel: ObservableObject {
         hasStarted = true
         systemEvents.onWillSleep = { [weak self] in self?.prepareForSleep() }
         systemEvents.onDidWake = { [weak self] in self?.finishSleep() }
+        systemEvents.onPowerSourceChange = { [weak self] in self?.refresh() }
         systemEvents.start()
         terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -361,7 +385,16 @@ final class AppModel: ObservableObject {
             }
             plan = planner.plan(reading: newReading, now: now())
             if isAsleep, !isFresh(newReading) {
-                // A reading from before sleep must never allow more charging.
+                // A reading from before sleep must never allow more charging. The end of a
+                // finished rush depends only on time, and it lowers the limit.
+                if case .overrideDone = mode, chargeControlReady {
+                    await applyAutomaticPolicy(to: newReading, isNewSample: false)
+                }
+            } else if chargeControlReady, let decision = armedDecision(for: newReading) {
+                if await execute(decision, successMessage: "Your choice started with the charger") {
+                    armedAction = nil
+                    didSynchronizeBackend = true
+                }
             } else if chargeControlReady && !didSynchronizeBackend {
                 didSynchronizeBackend = await execute(
                     policy.resumeAutomatic(reading: newReading, now: now()),
@@ -400,28 +433,90 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func holdNow() {
-        guard chargeControlReady, let reading else { return }
-        apply(policy.enterManualHold(reading: reading), successMessage: "Charging paused at \(reading.percentage)%")
+    var panelMode: PanelMode {
+        switch (mode, armedAction) {
+        case (.override, _), (.overrideDone, _), (_, .rush): .rush
+        case (.manualHold, _), (_, .adapterOnly): .adapterOnly
+        case (.automatic, _), (.thermalHold, _): deskModeEnabled ? .desk : .automatic
+        }
     }
 
-    func resumeAutomatic() {
-        guard chargeControlReady, let reading else { return }
-        apply(
-            policy.resumeAutomatic(reading: reading, now: now()),
-            successMessage: "Automatic temperature control enabled"
+    func select(_ choice: PanelMode) {
+        interruptedRush = nil
+        switch choice {
+        case .automatic, .desk:
+            armedAction = nil
+            deskModeEnabled = choice == .desk
+            resumeAutomatic()
+        case .adapterOnly:
+            guard let reading else { return }
+            guard reading.isConnected else { return arm(.adapterOnly) }
+            guard chargeControlReady else { return }
+            apply(policy.enterManualHold(reading: reading), successMessage: "Adapter only at \(reading.percentage)%")
+        case .rush:
+            let level = reading?.percentage ?? 0
+            rush(to: level >= targetPercentage || level >= rushTarget ? 100 : rushTarget)
+        }
+    }
+
+    /// Charges without cooling pauses. Ends at the target or when the charger is disconnected.
+    func rush(to target: Int) {
+        rushTarget = target
+        interruptedRush = nil
+        guard let reading else { return }
+        guard reading.isConnected else { return arm(.rush(to: target)) }
+        guard chargeControlReady else { return }
+        apply(policy.beginOverride(target: target), successMessage: "Rush to \(target)%")
+    }
+
+    private func arm(_ action: ArmedAction) {
+        armedAction = action
+        armedAt = now()
+    }
+
+    /// An old choice must not surprise the user on another day.
+    private func armedDecision(for reading: BatteryReading) -> PolicyDecision? {
+        if let rush = interruptedRush, reading.isConnected {
+            interruptedRush = nil
+            if armedAction == nil, (0..<120).contains(now().timeIntervalSince(rush.date)) {
+                return policy.beginOverride(target: rush.target)
+            }
+        }
+        guard let armedAction else { return nil }
+        guard (0..<12 * 3_600).contains(now().timeIntervalSince(armedAt)) else {
+            self.armedAction = nil
+            return nil
+        }
+        guard reading.isConnected else { return nil }
+        switch armedAction {
+        case .adapterOnly: return policy.enterManualHold(reading: reading)
+        case .rush(let target): return policy.beginOverride(target: target)
+        }
+    }
+
+    func rushDuration(to target: Int) -> TimeInterval {
+        ChargeForecast.rushDuration(
+            from: reading?.percentage ?? 0, to: target, percentPerHour: historySummary.chargingPercentPerHour
         )
     }
 
-    func chargeNow(to target: Int) {
-        guard chargeControlReady else { return }
-        guard reading?.isConnected == true else {
-            message = "Connect the charger first"
-            return
-        }
+    /// Hours on the charger, when Desk mode would be the better choice.
+    var deskHintHours: Int? {
+        guard panelMode == .automatic, reading?.isConnected == true, now() >= deskHintHiddenUntil else { return nil }
+        let hours = Int(HistorySample.connectedDuration(historySamples, now: now()) / 3_600)
+        return hours >= 6 ? hours : nil
+    }
+
+    func hideDeskHint() {
+        deskHintHiddenUntil = now().addingTimeInterval(14 * 86_400)
+    }
+
+    private func resumeAutomatic() {
+        guard chargeControlReady, let reading else { return }
+        plan = planner.plan(reading: reading, now: now())
         apply(
-            policy.beginOverride(target: target),
-            successMessage: "Temperature override active until \(target)%"
+            policy.resumeAutomatic(reading: reading, now: now()),
+            successMessage: "Automatic temperature control enabled"
         )
     }
 
@@ -465,6 +560,7 @@ final class AppModel: ObservableObject {
             plan: plan ?? planner.plan(reading: reading, now: now()),
             fullTarget: targetPercentage,
             percentPerHour: historySummary.percentPerHour,
+            rushPercentPerHour: historySummary.chargingPercentPerHour,
             minimumHoldDuration: minimumHoldDuration,
             resumeTemperature: resumeTemperature,
             now: now()
@@ -502,6 +598,12 @@ final class AppModel: ObservableObject {
 
     private func applyAutomaticPolicy(to reading: BatteryReading, isNewSample: Bool) async {
         let previousMode = mode
+        if !reading.isConnected {
+            switch mode {
+            case .override(let target), .overrideDone(let target, _): interruptedRush = (target, now())
+            case .automatic, .thermalHold, .manualHold: break
+            }
+        }
         let decision = policy.evaluate(reading: reading, mode: mode, now: now(), isNewSample: isNewSample)
         await execute(
             decision,
@@ -523,7 +625,8 @@ final class AppModel: ObservableObject {
         }
         switch mode {
         case .automatic: return automaticTarget
-        case .thermalHold(_, let level, _), .manualHold(let level), .override(let level): return level
+        case .thermalHold(_, let level, _), .manualHold(let level), .override(let level),
+             .overrideDone(let level, _): return level
         }
     }
 
@@ -634,7 +737,8 @@ final class AppModel: ObservableObject {
             }
             mode = decision.mode
             message = successMessage
-            if problem != nil { problem = nil }
+            // Leave a failed click on screen long enough to read.
+            if problem != nil, didSendCommand || abs(now().timeIntervalSince(problemDate)) >= 60 { problem = nil }
             // Sleep can start while a command runs. The last word must be the limit for the new state.
             let latest = requiredLimit(for: mode)
             if didSendCommand, latest != level {

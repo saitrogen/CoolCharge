@@ -168,6 +168,7 @@ final class FakeBattery: TelemetrySource, @unchecked Sendable {
     private var reading: BatteryReading
     init(_ reading: BatteryReading) { self.reading = reading }
     private var isFailing = false
+    func connect(_ value: Bool) { lock.withLock { reading.isConnected = value; reading.isCharging = value } }
     func fail(_ value: Bool) { lock.withLock { isFailing = value } }
     func read() async throws -> BatteryReading {
         try lock.withLock {
@@ -203,6 +204,73 @@ final class FakeBackend: ChargeBackend, @unchecked Sendable {
         }
     }
     func readStatus() async throws -> BattStatus { BattStatus(controlMode: controlMode, upperLimit: limit) }
+}
+
+@MainActor
+struct PanelModeTests {
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(150)) }
+
+    @Test func rushIgnoresHeatAndStaysFullUntilUnplugged() async throws {
+        let rig = try Rig(percentage: 60, temperature: 37)
+        await rig.cycle()
+        #expect(rig.batt.limit == 60)
+        rig.model.select(.rush)
+        try await settle()
+        #expect(rig.batt.limit == 100)
+        #expect(rig.model.panelMode == .rush)
+
+        rig.advance(3_600); rig.set(percentage: 100, temperature: 38)
+        await rig.cycle()
+        rig.advance(600); rig.set(percentage: 100)
+        await rig.cycle()
+        #expect(rig.batt.limit == 100)
+        #expect(rig.model.panelMode == .rush)
+
+        rig.battery.connect(false)
+        await rig.cycle()
+        #expect(rig.batt.limit == 80)
+        #expect(rig.model.panelMode == .automatic)
+    }
+
+    @Test func aChoiceOnBatteryStartsWithTheCharger() async throws {
+        let rig = try Rig(percentage: 40, temperature: 37)
+        rig.battery.connect(false)
+        await rig.cycle()
+        rig.model.rush(to: 100)
+        #expect(rig.model.panelMode == .rush)
+        #expect(rig.batt.limit == 80)
+        rig.battery.connect(true)
+        await rig.cycle()
+        #expect(rig.batt.limit == 100)
+        #expect(rig.model.armedAction == nil)
+    }
+
+    @Test func anOldChoiceIsForgotten() async throws {
+        let rig = try Rig(percentage: 40, temperature: 30)
+        rig.battery.connect(false)
+        await rig.cycle()
+        rig.model.rush(to: 100)
+        rig.advance(13 * 3_600); rig.set(); rig.battery.connect(true)
+        await rig.cycle()
+        #expect(rig.batt.limit == 80)
+        #expect(rig.model.panelMode == .automatic)
+    }
+
+    @Test func modesSwitchCleanly() async throws {
+        let rig = try Rig(percentage: 50, temperature: 30)
+        await rig.cycle()
+        rig.model.select(.adapterOnly)
+        try await settle()
+        #expect(rig.batt.limit == 50)
+        rig.model.select(.desk)
+        try await settle()
+        #expect(rig.batt.limit == 60)
+        #expect(rig.model.panelMode == .desk)
+        rig.model.select(.automatic)
+        try await settle()
+        #expect(rig.batt.limit == 80)
+        #expect(rig.model.panelMode == .automatic)
+    }
 }
 
 @MainActor

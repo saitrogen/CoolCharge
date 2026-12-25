@@ -7,11 +7,17 @@ let package = Package(
     products: [
         .executable(name: "CoolCharge", targets: ["CoolCharge"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1")
+    ],
     targets: [
         .target(name: "CoolChargeCore"),
         .executableTarget(
             name: "CoolCharge",
-            dependencies: ["CoolChargeCore"]
+            dependencies: [
+                "CoolChargeCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ]
         ),
         .testTarget(
             name: "CoolChargeCoreTests",

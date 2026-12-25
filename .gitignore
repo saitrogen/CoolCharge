@@ -3,3 +3,5 @@
 CoolCharge.app/
 dist/
 Resources/Assets.xcassets/AppIcon.appiconset/*.png
+# Update signing keys must never be committed.
+*.key

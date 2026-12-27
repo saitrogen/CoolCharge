@@ -51,7 +51,7 @@ final class AppModel: ObservableObject {
     }
 
     let fans: FanController
-    /// The fan speed on wall power while the battery charges or cools.
+    /// The fan speed on wall power, except during Rush.
     @Published var fanLevel: Int {
         didSet { defaults.set(fanLevel, forKey: Keys.fanLevel) }
     }
@@ -155,7 +155,7 @@ final class AppModel: ObservableObject {
         self.reader = reader
         self.batt = batt
         fans = FanController(backend: fanBackend)
-        fanLevel = defaults.object(forKey: Keys.fanLevel) as? Int ?? 60
+        fanLevel = defaults.object(forKey: Keys.fanLevel) as? Int ?? 40
         rushFanLevel = defaults.object(forKey: Keys.rushFanLevel) as? Int ?? 100
         self.inspectApplePolicy = inspectApplePolicy
         self.now = now
@@ -602,8 +602,7 @@ final class AppModel: ObservableObject {
     private func updateFans() async {
         guard let reading, !isAsleep else { return }
         await fans.request(FanPolicy.level(
-            reading: reading, mode: mode, level: fanLevel, rushLevel: rushFanLevel,
-            coolTemperature: resumeTemperature, isRunning: fans.activeLevel != nil
+            reading: reading, mode: mode, level: fanLevel, rushLevel: rushFanLevel
         ))
     }
 

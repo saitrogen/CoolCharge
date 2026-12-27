@@ -30,7 +30,7 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - Charging pauses at the configured temperature and starts again at the start temperature you choose (2°C lower by default), only after the hold has lasted at least five minutes and two consecutive cool readings have confirmed the temperature.
 - The start temperature also applies when you connect the charger: a battery that is warm from use cools first.
 - If the battery cannot reach a low start temperature in 20 minutes, for example in a warm room, 2°C below the pause temperature is enough. A lower start temperature makes charging cooler but slower.
-- **Fan control** is optional. On wall power, while the battery charges or is warm, the fans run at the speed you choose. Rush has its own speed. **Quiet** leaves the fans to macOS.
+- **Fan control** is optional. On wall power, the fans run at the speed you choose, in every mode. Rush has its own speed. **Quiet** leaves the fans to macOS. Do not use another fan-control app at the same time.
 - A hot processor makes the fans faster than you chose. macOS gets the fans back when CoolCharge quits, when the Mac sleeps, and at most 2.5 minutes after a crash.
 - The custom temperature rule applies at every battery percentage; use **Rush** when charge is more urgent than the custom thermal preference.
 - **Adapter only** holds the battery at its current level until you unplug or choose another mode.

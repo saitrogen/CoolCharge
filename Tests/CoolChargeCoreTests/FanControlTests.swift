@@ -3,11 +3,14 @@ import Testing
 @testable import CoolChargeCore
 
 struct FanControlTests {
-    @Test(arguments: [(29.0, false, false), (34, false, true), (32, false, false), (32, true, true), (31, true, false)])
-    func aRestingBatteryIsCooledOnlyWhileWarm(temperature: Double, isRunning: Bool, runs: Bool) {
-        let reading = BatteryReading(percentage: 80, temperatureCelsius: temperature, isConnected: true, isCharging: false, cycleCount: 1)
-        let level = FanPolicy.level(reading: reading, mode: .automatic, level: 60, rushLevel: 100, coolTemperature: 33, isRunning: isRunning)
-        #expect((level != nil) == runs)
+    @Test(arguments: [
+        (ControlMode.automatic, true, 60, Int?.some(60)), (.manualHold(heldAt: 60), true, 60, 60),
+        (.thermalHold(since: .distantPast, heldAt: 60, coolReadings: 0), true, 60, 60),
+        (.override(target: 100), true, 60, 90), (.automatic, false, 60, nil), (.automatic, true, 30, nil)
+    ])
+    func theChosenSpeedAppliesInEveryModeOnWallPower(mode: ControlMode, isConnected: Bool, chosen: Int, level: Int?) {
+        let cool = BatteryReading(percentage: 65, temperatureCelsius: 25, isConnected: isConnected, isCharging: false, cycleCount: 1)
+        #expect(FanPolicy.level(reading: cool, mode: mode, level: chosen, rushLevel: 90) == level)
     }
 
     @Test(arguments: [(Int?.none, Double?.some(99), Int?.none), (40, nil, nil), (40, 60, 40), (40, 95, 50), (40, 110, 100), (100, 50, 100)])

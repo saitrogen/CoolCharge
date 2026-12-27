@@ -226,7 +226,7 @@ private struct FanSection: View {
                     setupRow(reason, button: "Install again…")
                     removeRow
                 case .ready:
-                    sliderRow("Fans while charging", level: $model.fanLevel)
+                    sliderRow("Fans on wall power", level: $model.fanLevel)
                     sliderRow("Fans during Rush", level: $model.rushFanLevel)
                     removeRow
                 }
@@ -241,7 +241,7 @@ private struct FanSection: View {
     private var note: String {
         if let message = fans.installMessage { return message }
         return fans.isReady
-            ? "Only on wall power, while the battery charges or is warm. Quiet leaves the fans to macOS. A hot processor can make them faster."
+            ? "CoolCharge sets the speed only on wall power. Quiet leaves the fans to macOS. A hot processor can make them faster."
             : "macOS asks once for your password to install a small helper. It can only set the fan speed."
     }
 

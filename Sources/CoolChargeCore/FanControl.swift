@@ -7,27 +7,14 @@ public enum FanPolicy {
     public static let macOSLevel = 30
     public static let levels = 30...100
 
-    /// Nil means that macOS controls the fans.
-    public static func level(
-        reading: BatteryReading,
-        mode: ControlMode,
-        level: Int,
-        rushLevel: Int,
-        coolTemperature: Double,
-        isRunning: Bool
-    ) -> Int? {
+    /// Nil means that macOS controls the fans. On wall power the chosen speed always applies,
+    /// so that the slider does what it says.
+    public static func level(reading: BatteryReading, mode: ControlMode, level: Int, rushLevel: Int) -> Int? {
         guard reading.isConnected else { return nil }
-        let chosen: Int
+        var chosen = level
         switch mode {
-        case .override:
-            chosen = rushLevel
-        case .thermalHold:
-            chosen = level
-        case .automatic, .manualHold, .overrideDone:
-            // Without a charge, run only until the battery is cool. The gap prevents quick switching.
-            let isWarm = reading.temperatureCelsius > coolTemperature - (isRunning ? 2 : 0)
-            guard reading.isCharging || isWarm else { return nil }
-            chosen = level
+        case .override, .overrideDone: chosen = rushLevel
+        case .automatic, .thermalHold, .manualHold: break
         }
         return chosen > macOSLevel ? min(100, chosen) : nil
     }
@@ -54,7 +41,7 @@ public enum FanGuard {
 /// The one-line messages between the app and the helper.
 public enum FanProtocol {
     /// Raise this when the helper changes, so that the app offers to install the new one.
-    public static let version = 1
+    public static let version = 2
     public static let label = "com.sainul.coolcharge.fan"
     public static let socketPath = "/var/run/com.sainul.coolcharge.fan.sock"
 
@@ -121,11 +108,15 @@ public final class Fans {
             guard let level, let minimum = smc.float("F\(fan)Mn"), let maximum = smc.float("F\(fan)Mx"),
                   minimum > 0, maximum > minimum
             else {
-                if smc.byte(mode) != 0 { _ = smc.write(mode, byte: 0) }
-                isApplied = isApplied && level == nil && smc.byte(mode) == 0
+                if smc.byte(mode) != 0, !smc.write(mode, byte: 0) { isApplied = false }
+                isApplied = isApplied && level == nil
                 continue
             }
-            if smc.byte(mode) != 1 { _ = smc.write(mode, byte: 1) }
+            if smc.byte(mode) != 1 {
+                _ = smc.write(mode, byte: 1)
+                // The controller accepts the change at once but reports it a moment later.
+                for _ in 0..<40 where smc.byte(mode) != 1 { usleep(50_000) }
+            }
             let speed = FanGuard.speed(level: level, minimum: minimum, maximum: maximum)
             isApplied = smc.write("F\(fan)Tg", float: speed) && smc.byte(mode) == 1 && isApplied
         }
@@ -133,7 +124,7 @@ public final class Fans {
     }
 }
 
-/// Sends one request to the helper and reads one line back. Blocks for at most about a second.
+/// Sends one request to the helper and reads one line back. Blocks for at most a few seconds.
 public enum FanSocket {
     public static func send(_ request: String, to path: String = FanProtocol.socketPath) throws -> String {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -150,7 +141,7 @@ public enum FanSocket {
     }
 
     public static func setTimeout(_ descriptor: Int32) {
-        var limit = timeval(tv_sec: 1, tv_usec: 0)
+        var limit = timeval(tv_sec: 5, tv_usec: 0)
         var yes: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))

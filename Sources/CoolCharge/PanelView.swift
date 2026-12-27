@@ -214,17 +214,19 @@ private struct FanRow: View {
                     .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(theme.ink)
-                    .frame(width: 44, alignment: .trailing)
+                    .fixedSize()
+                if let speed = fans.speed {
+                    Text("\(Int(speed)) RPM")
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.quietInk)
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
-            .help(help)
+            .help("Quiet leaves the fans to macOS")
         }
-    }
-
-    private var help: String {
-        let speed = fans.speed.map { String(format: "Now %.0f RPM. ", $0) } ?? ""
-        return speed + "Quiet leaves the fans to macOS."
     }
 }
 

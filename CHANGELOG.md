@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-- **Fans that help.** On wall power, CoolCharge can run the fans faster while the battery charges or is warm. Turn it on in Settings.
+- **Fans that help.** On wall power, CoolCharge can run the fans faster to cool the Mac and its battery. Turn it on in Settings.
 - **You choose the noise.** One slider on the panel goes from Quiet to Full. Rush has its own speed.
 - **Always safe.** A hot processor makes the fans faster, and macOS gets them back when CoolCharge quits or the Mac sleeps.
 

@@ -48,13 +48,13 @@ struct FanTests {
         rig.model.fanLevelChanged()
         try await Task.sleep(for: .milliseconds(100))
         #expect(rig.fans.level == nil)
-        #expect(rig.model.fanLevel == 60)
+        #expect(rig.model.fanLevel == 40)
     }
 
     @Test func batterySleepAndQuitGiveTheFansBack() async throws {
         let rig = try Rig(percentage: 50, temperature: 36)
         await rig.cycle()
-        #expect(rig.fans.level == 60)
+        #expect(rig.fans.level == 40)
         rig.model.prepareForSleep()
         #expect(rig.fans.level == nil)
         rig.advance(60); rig.set(temperature: 36)
@@ -62,7 +62,7 @@ struct FanTests {
         #expect(rig.fans.level == nil)
         rig.model.finishSleep()
         await rig.cycle()
-        #expect(rig.fans.level == 60)
+        #expect(rig.fans.level == 40)
         rig.battery.connect(false)
         await rig.cycle()
         #expect(rig.fans.level == nil)

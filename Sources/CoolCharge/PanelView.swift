@@ -230,7 +230,7 @@ struct PanelText {
             detail = "Charging can continue in \(minutes) \(minutes == 1 ? "minute" : "minutes")"
         case .cooling(nil):
             title = "Cooling down"
-            detail = String(format: "Charging continues at %.0f°C", model.resumeTemperature)
+            detail = String(format: "Charging starts at %.0f°C", model.currentResumeTemperature)
         case .resting(let start?, let deadline?):
             title = "Resting"
             let time = { (date: Date) in date.formatted(date: .omitted, time: .shortened) }

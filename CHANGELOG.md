@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- **Choose the start temperature.** Set how cool the battery must be before charging starts, for example 30°C. The default is still 2°C below the pause temperature.
+- **A warm battery cools first.** The start temperature also applies when you connect the charger.
+- **Never stuck in a warm room.** After 20 minutes of cooling, 2°C below the pause temperature is enough.
+
 ## 1.0.1
 
 - **Four modes, always visible.** Automatic, Adapter only, Desk and Rush are on the panel instead of in menus.

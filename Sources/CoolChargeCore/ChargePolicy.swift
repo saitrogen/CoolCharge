@@ -91,6 +91,11 @@ public struct ChargePolicy: Sendable {
     public static let minimumLimit = 13
     /// A full battery ages faster, so it is not kept full longer than this.
     public static let keepAfterOverride: TimeInterval = 3 * 3_600
+    /// The smallest gap below the pause temperature. A smaller one would switch charging too often.
+    public static let minimumResumeDelta = 2.0
+    /// A warm room can keep the battery above a low start temperature for hours. After this wait,
+    /// the smallest gap is enough, so that the battery always charges in the end.
+    public static let maximumCoolingWait: TimeInterval = 20 * 60
 
     public var targetPercentage: Int
     public var temperatureLimit: Double
@@ -114,6 +119,12 @@ public struct ChargePolicy: Sendable {
 
     public var resumeTemperature: Double {
         temperatureLimit - resumeTemperatureDelta
+    }
+
+    /// The temperature that ends a hold which began at `since`.
+    public func resumeTemperature(heldSince since: Date, now: Date) -> Double {
+        guard now.timeIntervalSince(since) >= Self.maximumCoolingWait else { return resumeTemperature }
+        return max(resumeTemperature, temperatureLimit - Self.minimumResumeDelta)
     }
 
     public func evaluate(
@@ -150,7 +161,7 @@ public struct ChargePolicy: Sendable {
             // If the clock moved back, count the hold from now instead of from the future.
             let since = min(start, now)
             let heldLongEnough = now.timeIntervalSince(since) >= minimumHoldDuration
-            let isCool = reading.temperatureCelsius <= resumeTemperature
+            let isCool = reading.temperatureCelsius <= resumeTemperature(heldSince: since, now: now)
             let updatedCoolReadings = !isNewSample
                 ? coolReadings
                 : isCool ? min(requiredCoolReadings, coolReadings + 1) : 0
@@ -184,6 +195,19 @@ public struct ChargePolicy: Sendable {
             )
         }
         return PolicyDecision(mode: .automatic, command: .charge(to: targetPercentage))
+    }
+
+    /// The charger was just connected. A battery that is warm from use cools down first.
+    public func chargerConnected(reading: BatteryReading, now: Date = Date()) -> PolicyDecision {
+        guard reading.isConnected,
+              reading.temperatureCelsius > resumeTemperature,
+              reading.percentage < targetPercentage
+        else { return resumeAutomatic(reading: reading, now: now) }
+        let level = clamped(reading.percentage)
+        return PolicyDecision(
+            mode: .thermalHold(since: now, heldAt: level, coolReadings: 0),
+            command: .hold(at: level)
+        )
     }
 
     public func beginOverride(target: Int) -> PolicyDecision {

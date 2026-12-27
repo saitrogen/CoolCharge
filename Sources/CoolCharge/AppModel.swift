@@ -45,6 +45,11 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(temperatureLimit, forKey: Keys.temperature) }
     }
 
+    /// The start temperature the user chose. Nil follows the pause temperature.
+    @Published private var chosenResumeTemperature: Double? {
+        didSet { defaults.set(chosenResumeTemperature, forKey: Keys.resumeTemperature) }
+    }
+
     /// Desk mode rests the battery at `restLevel` instead of the full target.
     @Published var deskModeEnabled: Bool {
         didSet { defaults.set(deskModeEnabled, forKey: Keys.deskMode) }
@@ -82,6 +87,7 @@ final class AppModel: ObservableObject {
         static let readyByMinute = "readyByMinuteOfDay"
         static let target = "targetPercentage"
         static let temperature = "temperatureLimit"
+        static let resumeTemperature = "resumeTemperature"
         static let appleSettingsConfirmed = "appleSettingsConfirmed"
     }
 
@@ -105,6 +111,8 @@ final class AppModel: ObservableObject {
     /// True from the sleep notification until a full wake. Background wakes keep it true.
     private var isAsleep = false
     private var lastSampleDate: Date?
+    /// True until the first decision after the charger is connected.
+    private var awaitsCharger = false
 
     private static let historyDays = 7.0
     /// The app gets only short background wakes during sleep, so it checks quickly.
@@ -117,7 +125,6 @@ final class AppModel: ObservableObject {
             .appendingPathComponent("CoolCharge/history.jsonl")
     }
 
-    private let resumeTemperatureDelta = 2.0
     private let minimumHoldDuration: TimeInterval = 300
     private let requiredCoolReadings = 2
 
@@ -142,6 +149,7 @@ final class AppModel: ObservableObject {
         targetPercentage = savedTarget == 0 ? 80 : savedTarget
         let savedTemperature = defaults.double(forKey: Keys.temperature)
         temperatureLimit = savedTemperature == 0 ? 35 : savedTemperature
+        chosenResumeTemperature = defaults.object(forKey: Keys.resumeTemperature) as? Double
         appleSettingsConfirmed = defaults.bool(forKey: Keys.appleSettingsConfirmed)
         deskModeEnabled = defaults.bool(forKey: Keys.deskMode)
         rushTarget = defaults.object(forKey: Keys.rushTarget) as? Int ?? 100
@@ -157,8 +165,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    static let lowestResumeTemperature = 25.0
+
+    var highestResumeTemperature: Double {
+        temperatureLimit - ChargePolicy.minimumResumeDelta
+    }
+
+    /// Charging starts at or below this temperature, after a pause or when the charger is connected.
     var resumeTemperature: Double {
-        temperatureLimit - resumeTemperatureDelta
+        get { min(highestResumeTemperature, max(Self.lowestResumeTemperature, chosenResumeTemperature ?? highestResumeTemperature)) }
+        set { chosenResumeTemperature = newValue }
+    }
+
+    /// The temperature that ends the present pause. It rises when the battery cools too slowly.
+    var currentResumeTemperature: Double {
+        guard case .thermalHold(let since, _, _) = mode else { return resumeTemperature }
+        return policy.resumeTemperature(heldSince: since, now: now())
     }
 
     var menuBarTitle: String {
@@ -335,6 +357,7 @@ final class AppModel: ObservableObject {
             let isNewSample = newReading.sampleDate == nil || newReading.sampleDate != lastSampleDate
             lastSampleDate = newReading.sampleDate
             reading = newReading
+            if !newReading.isConnected { awaitsCharger = true }
             if isReadingProblem {
                 isReadingProblem = false
                 problem = nil
@@ -393,6 +416,7 @@ final class AppModel: ObservableObject {
             } else if chargeControlReady, let decision = armedDecision(for: newReading) {
                 if await execute(decision, successMessage: "Your choice started with the charger") {
                     armedAction = nil
+                    awaitsCharger = false
                     didSynchronizeBackend = true
                 }
             } else if chargeControlReady && !didSynchronizeBackend {
@@ -400,7 +424,14 @@ final class AppModel: ObservableObject {
                     policy.resumeAutomatic(reading: newReading, now: now()),
                     successMessage: "Automatic temperature control enabled"
                 )
+            } else if chargeControlReady, awaitsCharger, newReading.isConnected, mode == .automatic {
+                let decision = policy.chargerConnected(reading: newReading, now: now())
+                let isWarm = decision.mode != .automatic
+                if await execute(decision, successMessage: isWarm ? "Battery is warm — cooling before the charge" : message) {
+                    awaitsCharger = false
+                }
             } else if chargeControlReady {
+                if newReading.isConnected { awaitsCharger = false }
                 await applyAutomaticPolicy(to: newReading, isNewSample: isNewSample)
             }
             if isNewSample { recordHistory(newReading) }
@@ -537,6 +568,11 @@ final class AppModel: ObservableObject {
         apply(policy.resumeAutomatic(reading: reading, now: now()), successMessage: "Pause temperature set to \(formattedTemperatureLimit)")
     }
 
+    /// The next pause uses the new value, and a present pause can end sooner or later.
+    func resumeTemperatureChanged() {
+        refresh()
+    }
+
     func planChanged() {
         refresh()
     }
@@ -562,7 +598,7 @@ final class AppModel: ObservableObject {
             percentPerHour: historySummary.percentPerHour,
             rushPercentPerHour: historySummary.chargingPercentPerHour,
             minimumHoldDuration: minimumHoldDuration,
-            resumeTemperature: resumeTemperature,
+            resumeTemperature: currentResumeTemperature,
             now: now()
         )
         if !chargeControlReady {
@@ -590,7 +626,7 @@ final class AppModel: ObservableObject {
         ChargePolicy(
             targetPercentage: automaticTarget,
             temperatureLimit: temperatureLimit,
-            resumeTemperatureDelta: resumeTemperatureDelta,
+            resumeTemperatureDelta: temperatureLimit - resumeTemperature,
             minimumHoldDuration: minimumHoldDuration,
             requiredCoolReadings: requiredCoolReadings
         )

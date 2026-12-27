@@ -80,8 +80,12 @@ struct SettingsView: View {
                     row("Pause when the battery reaches", value: String(format: "%.0f°C", model.temperatureLimit))
                 }
                 .onChange(of: model.temperatureLimit) { _ in model.temperatureChanged() }
+                Stepper(value: $model.resumeTemperature, in: AppModel.lowestResumeTemperature...model.highestResumeTemperature, step: 1) {
+                    row("Start when it cools to", value: String(format: "%.0f°C", model.resumeTemperature))
+                }
+                .onChange(of: model.resumeTemperature) { _ in model.resumeTemperatureChanged() }
             } footer: {
-                note(String(format: "A pause lasts at least 5 minutes and ends at %.0f°C. Apple’s own heat protection always stays on.", model.resumeTemperature))
+                note(coolingNote)
             }
 
             Section {
@@ -106,6 +110,14 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var coolingNote: String {
+        let highest = String(format: "%.0f°C", model.highestResumeTemperature)
+        let wait = model.resumeTemperature < model.highestResumeTemperature
+            ? "A lower start is cooler but slower. If the battery cannot cool that far in 20 minutes, charging starts at \(highest)."
+            : "A pause lasts at least 5 minutes."
+        return wait + " Apple’s own heat protection always stays on."
     }
 
     private var battery: some View {

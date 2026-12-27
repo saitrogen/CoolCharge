@@ -30,7 +30,8 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 - Charging pauses at the configured temperature and starts again at the start temperature you choose (2°C lower by default), only after the hold has lasted at least five minutes and two consecutive cool readings have confirmed the temperature.
 - The start temperature also applies when you connect the charger: a battery that is warm from use cools first.
 - If the battery cannot reach a low start temperature in 20 minutes, for example in a warm room, 2°C below the pause temperature is enough. A lower start temperature makes charging cooler but slower.
-- CoolCharge does not control the fans. macOS does.
+- **Fan control** is optional. On wall power, while the battery charges or is warm, the fans run at the speed you choose. Rush has its own speed. **Quiet** leaves the fans to macOS.
+- A hot processor makes the fans faster than you chose. macOS gets the fans back when CoolCharge quits, when the Mac sleeps, and at most 2.5 minutes after a crash.
 - The custom temperature rule applies at every battery percentage; use **Rush** when charge is more urgent than the custom thermal preference.
 - **Adapter only** holds the battery at its current level until you unplug or choose another mode.
 - **Rush** ignores the custom temperature threshold until 80% or 100% is reached, or until you unplug. It also continues, or starts if you chose it on battery, while the Mac sleeps.
@@ -45,7 +46,7 @@ CoolCharge is a native macOS menu-bar controller for Apple-silicon MacBooks. It 
 
 ## Charging backend and setup
 
-CoolCharge reads temperature itself, but it intentionally delegates privileged charging control to the free, open-source [`batt`](https://github.com/charlie0129/batt) daemon. It never runs downloaded shell scripts or requests an administrator password itself.
+CoolCharge reads temperature itself, but it intentionally delegates privileged charging control to the free, open-source [`batt`](https://github.com/charlie0129/batt) daemon. It never runs downloaded shell scripts. It needs an administrator password only if you turn on fan control: macOS then asks for it once to install a helper that can only set the fan speed. **Turn off** in Settings removes the helper; do this before you delete the app.
 
 Install and start the Homebrew `batt` service. Its service definition grants non-root client access so the menu-bar app can request charge limits:
 

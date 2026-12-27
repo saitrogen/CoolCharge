@@ -34,6 +34,7 @@ struct PanelView: View {
                 .disabled(model.reading == nil || !model.chargeControlReady || model.isCommandPending)
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
+            FanRow(model: model, fans: model.fans, theme: theme)
             HStack(spacing: 6) {
                 situation
                 Spacer(minLength: 0)
@@ -193,6 +194,58 @@ struct PanelView: View {
 
     private func showSettings(_ tab: SettingsTab) {
         SettingsWindow.shared.show(tab, model: model, updates: updates)
+    }
+}
+
+/// A quick way to make the Mac quiet or cool. Hidden until the user turns fan control on.
+private struct FanRow: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var fans: FanController
+    let theme: PanelTheme
+
+    var body: some View {
+        if fans.isReady, model.reading?.isConnected == true {
+            HStack(spacing: 10) {
+                Image(systemName: "fan.fill").font(.system(size: 13)).foregroundStyle(theme.quietInk)
+                FanSlider(level: $model.currentFanLevel, name: model.panelMode == .rush ? "Rush fan speed" : "Fan speed") {
+                    model.fanLevelChanged()
+                }
+                Text(FanSlider.title(model.currentFanLevel))
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.ink)
+                    .frame(width: 44, alignment: .trailing)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .help(help)
+        }
+    }
+
+    private var help: String {
+        let speed = fans.speed.map { String(format: "Now %.0f RPM. ", $0) } ?? ""
+        return speed + "Quiet leaves the fans to macOS."
+    }
+}
+
+struct FanSlider: View {
+    @Binding var level: Int
+    let name: String
+    let onChange: () -> Void
+
+    var body: some View {
+        Slider(
+            value: Binding(get: { Double(level) }, set: { level = Int(($0 / 10).rounded()) * 10 }),
+            in: Double(FanPolicy.levels.lowerBound)...Double(FanPolicy.levels.upperBound)
+        )
+        .controlSize(.small)
+        .onChange(of: level) { _ in onChange() }
+        .accessibilityLabel(name)
+        .accessibilityValue(Self.title(level))
+    }
+
+    static func title(_ level: Int) -> String {
+        level <= FanPolicy.macOSLevel ? "Quiet" : level >= 100 ? "Full" : "\(level)%"
     }
 }
 

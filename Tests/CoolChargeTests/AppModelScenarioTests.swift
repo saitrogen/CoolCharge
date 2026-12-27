@@ -127,6 +127,7 @@ final class Rig {
     let model: AppModel
     let battery: FakeBattery
     let batt: FakeBackend
+    let fans: FakeFans
     private let clock = Clock()
 
     init(
@@ -143,10 +144,12 @@ final class Rig {
             isCharging: true, cycleCount: 10, sampleDate: clock.date
         ))
         batt = FakeBackend(controlMode: controlMode)
+        fans = FakeFans()
         model = AppModel(
             defaults: defaults,
             reader: battery,
             batt: batt,
+            fanBackend: fans,
             historyURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(name)/history.jsonl"),
             inspectApplePolicy: { applePolicy },
             now: { [clock] in clock.date },

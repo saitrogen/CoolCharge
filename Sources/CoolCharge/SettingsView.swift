@@ -88,6 +88,8 @@ struct SettingsView: View {
                 note(coolingNote)
             }
 
+            FanSection(model: model, fans: model.fans)
+
             Section {
                 Toggle("Desk mode", isOn: $model.deskModeEnabled)
                     .onChange(of: model.deskModeEnabled) { _ in model.planChanged() }
@@ -205,6 +207,68 @@ struct SettingsView: View {
             loginMessage = error.localizedDescription
         }
         loginEnabled = LoginItem.isEnabled
+    }
+}
+
+private struct FanSection: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var fans: FanController
+
+    var body: some View {
+        if fans.state != .noFans {
+            Section {
+                switch fans.state {
+                case .noFans, .notInstalled:
+                    setupRow("Use the fans to cool the battery", button: "Turn on…")
+                case .outdated:
+                    setupRow("The fan helper needs an update", button: "Update…")
+                case .failed(let reason):
+                    setupRow(reason, button: "Install again…")
+                    removeRow
+                case .ready:
+                    sliderRow("Fans while charging", level: $model.fanLevel)
+                    sliderRow("Fans during Rush", level: $model.rushFanLevel)
+                    removeRow
+                }
+            } footer: {
+                Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onAppear { fans.updateSpeed() }
+        }
+    }
+
+    private var note: String {
+        if let message = fans.installMessage { return message }
+        return fans.isReady
+            ? "Only on wall power, while the battery charges or is warm. Quiet leaves the fans to macOS. A hot processor can make them faster."
+            : "macOS asks once for your password to install a small helper. It can only set the fan speed."
+    }
+
+    private func setupRow(_ title: String, button: String) -> some View {
+        HStack {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if fans.isChanging { ProgressView().controlSize(.small) }
+            Button(button) { Task { await fans.install(); model.refresh() } }.disabled(fans.isChanging)
+        }
+    }
+
+    private var removeRow: some View {
+        HStack {
+            Text(fans.speed.map { String(format: "Now %.0f RPM", $0) } ?? "Fan helper").foregroundStyle(.secondary).monospacedDigit()
+            Spacer()
+            Button("Turn off…") { Task { await fans.remove() } }.disabled(fans.isChanging)
+        }
+    }
+
+    private func sliderRow(_ title: String, level: Binding<Int>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            FanSlider(level: level, name: title) { model.fanLevelChanged() }.frame(width: 150)
+            Text(FanSlider.title(level.wrappedValue)).foregroundStyle(.secondary).monospacedDigit().frame(width: 44, alignment: .trailing)
+        }
     }
 }
 

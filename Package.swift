@@ -5,7 +5,8 @@ let package = Package(
     name: "CoolCharge",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "CoolCharge", targets: ["CoolCharge"])
+        .executable(name: "CoolCharge", targets: ["CoolCharge"]),
+        .executable(name: "CoolChargeFan", targets: ["CoolChargeFan"])
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1")
@@ -19,6 +20,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle")
             ]
         ),
+        .executableTarget(name: "CoolChargeFan", dependencies: ["CoolChargeCore"]),
         .testTarget(
             name: "CoolChargeCoreTests",
             dependencies: ["CoolChargeCore"]

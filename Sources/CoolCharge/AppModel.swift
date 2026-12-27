@@ -50,6 +50,15 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(chosenResumeTemperature, forKey: Keys.resumeTemperature) }
     }
 
+    let fans: FanController
+    /// The fan speed on wall power while the battery charges or cools.
+    @Published var fanLevel: Int {
+        didSet { defaults.set(fanLevel, forKey: Keys.fanLevel) }
+    }
+    @Published var rushFanLevel: Int {
+        didSet { defaults.set(rushFanLevel, forKey: Keys.rushFanLevel) }
+    }
+
     /// Desk mode rests the battery at `restLevel` instead of the full target.
     @Published var deskModeEnabled: Bool {
         didSet { defaults.set(deskModeEnabled, forKey: Keys.deskMode) }
@@ -79,6 +88,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var historySummary = HistorySummary.make(from: [], since: .distantPast)
 
     private enum Keys {
+        static let fanLevel = "fanLevel"
+        static let rushFanLevel = "rushFanLevel"
         static let deskMode = "deskModeEnabled"
         static let rushTarget = "rushTarget"
         static let deskHintHiddenUntil = "deskHintHiddenUntil"
@@ -132,6 +143,7 @@ final class AppModel: ObservableObject {
         defaults: UserDefaults = .standard,
         reader: any TelemetrySource = BatteryReader(),
         batt: any ChargeBackend = BattClient(),
+        fanBackend: any FanBackend = FanClient(),
         historyURL: URL = AppModel.historyURL,
         inspectApplePolicy: @escaping @Sendable () -> AppleChargingPolicyStatus = {
             AppleChargingPolicyInspector.inspectSystemPreferences()
@@ -142,6 +154,9 @@ final class AppModel: ObservableObject {
         self.defaults = defaults
         self.reader = reader
         self.batt = batt
+        fans = FanController(backend: fanBackend)
+        fanLevel = defaults.object(forKey: Keys.fanLevel) as? Int ?? 60
+        rushFanLevel = defaults.object(forKey: Keys.rushFanLevel) as? Int ?? 100
         self.inspectApplePolicy = inspectApplePolicy
         self.now = now
         historyStore = ChargeHistoryStore(fileURL: historyURL)
@@ -435,6 +450,7 @@ final class AppModel: ObservableObject {
                 await applyAutomaticPolicy(to: newReading, isNewSample: isNewSample)
             }
             if isNewSample { recordHistory(newReading) }
+            await updateFans()
         } catch {
             message = error.localizedDescription
             problem = message
@@ -573,6 +589,24 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
+    /// The speed that the panel shows and changes: Rush has its own.
+    var currentFanLevel: Int {
+        get { panelMode == .rush ? rushFanLevel : fanLevel }
+        set { if panelMode == .rush { rushFanLevel = newValue } else { fanLevel = newValue } }
+    }
+
+    func fanLevelChanged() {
+        Task { await updateFans() }
+    }
+
+    private func updateFans() async {
+        guard let reading, !isAsleep else { return }
+        await fans.request(FanPolicy.level(
+            reading: reading, mode: mode, level: fanLevel, rushLevel: rushFanLevel,
+            coolTemperature: resumeTemperature, isRunning: fans.activeLevel != nil
+        ))
+    }
+
     func planChanged() {
         refresh()
     }
@@ -670,6 +704,7 @@ final class AppModel: ObservableObject {
     /// Allow only a small step; background wakes check the heat and allow the next one.
     func prepareForSleep() {
         isAsleep = true
+        fans.releaseNow()
         applyLimitNow(requiredLimit(for: mode))
         schedulePollingTimer()
     }
@@ -681,6 +716,7 @@ final class AppModel: ObservableObject {
 
     /// `batt` keeps the last limit after the app closes, so never leave a cooling hold behind.
     func restoreTargetBeforeQuit() {
+        fans.releaseNow()
         applyLimitNow(targetPercentage)
     }
 

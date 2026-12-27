@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- **Fans that help.** On wall power, CoolCharge can run the fans faster while the battery charges or is warm. Turn it on in Settings.
+- **You choose the noise.** One slider on the panel goes from Quiet to Full. Rush has its own speed.
+- **Always safe.** A hot processor makes the fans faster, and macOS gets them back when CoolCharge quits or the Mac sleeps.
+
 ## 1.1.0
 
 - **Choose the start temperature.** Set how cool the battery must be before charging starts, for example 30°C. The default is still 2°C below the pause temperature.
